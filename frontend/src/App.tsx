@@ -1,24 +1,29 @@
 import {
   Activity,
-  ArrowRight,
   BarChart3,
-  Check,
   ChevronRight,
   CircleDot,
   Clock3,
   GitBranch,
   History,
-  Radio,
   ShieldCheck,
-  Sparkles,
   Workflow,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
-import { fetchHealth } from './lib/api';
-import type { HealthResponse } from './types/neuroroute';
+import { fetchHealth, fetchPresets, previewRoute } from './lib/api';
+import type {
+  DAGPlan,
+  HealthResponse,
+  InferRequest,
+  RoutePreviewResponse,
+  ScenarioCard,
+} from './types/neuroroute';
+import PromptComposer, { type AttachedMedia } from './components/PromptComposer';
+import ScenarioChips from './components/ScenarioChips';
 import SavingsTicker from './components/SavingsTicker';
+import TauDial from './components/TauDial';
 
 type PanelId = 'live' | 'adversarial' | 'pareto' | 'replay';
 type ConnectionState = 'checking' | 'connected' | 'offline';
@@ -128,137 +133,282 @@ function StageLabel({
   );
 }
 
-function LiveMissionControl() {
-  const graphNodes = [
-    { title: 'Request intake', kind: 'INPUT', icon: Radio },
-    { title: 'Capability estimate', kind: 'ROUTER', icon: Sparkles },
-    { title: 'Generation', kind: 'MODEL', icon: Activity },
-    { title: 'Confidence gate', kind: 'VERIFY', icon: ShieldCheck },
-    { title: 'Final response', kind: 'OUTPUT', icon: Check },
-  ];
+interface LiveMissionControlProps {
+  scenarios: ScenarioCard[];
+  scenariosLoading: boolean;
+  scenariosError: string | null;
+  activeScenarioId: string | null;
+  onScenarioSelect: (scenario: ScenarioCard) => void;
+  activeScenario: ScenarioCard | null;
+  prompt: string;
+  onPromptChange: (value: string) => void;
+  tau: number;
+  onTauChange: (value: number) => void;
+  maxCostUsd: number;
+  onMaxCostUsdChange: (value: number) => void;
+  maxLatencyMs: number;
+  onMaxLatencyMsChange: (value: number) => void;
+  forceAdversarialCheck: boolean;
+  onForceAdversarialCheckChange: (value: boolean) => void;
+  attachedMedia: AttachedMedia | null;
+  onMediaAttached: (media: AttachedMedia) => void;
+  onMediaRemoved: () => void;
+  preview: RoutePreviewResponse | null;
+  previewLoading: boolean;
+  previewError: string | null;
+  actionNotice: string | null;
+  onRun: () => void;
+  onRace: () => void;
+}
 
+function RoutePlanSummary({ plan }: { plan: DAGPlan | null }) {
+  if (!plan) {
+    return (
+      <div className="mt-4 flex min-h-24 flex-col items-center justify-center rounded-[8px] border border-dashed border-[var(--hairline-strong)] bg-black/20 px-4 text-center">
+        <GitBranch aria-hidden="true" size={16} className="text-[var(--ink-muted)]" />
+        <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
+          Enter a prompt to compile its route and execution graph.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-4">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {[
+          { label: 'Pathway', value: plan.pathway },
+          { label: 'Model', value: plan.selected_model },
+          { label: 'Estimated cost', value: `$${plan.est_cost_usd.toFixed(4)}` },
+          { label: 'Estimated latency', value: `${plan.est_latency_ms} ms` },
+        ].map((item) => (
+          <div
+            key={item.label}
+            className="min-w-0 rounded-[6px] border border-[var(--hairline)] bg-black/25 px-2.5 py-2"
+          >
+            <p className="technical text-[8px] uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+              {item.label}
+            </p>
+            <p className="technical mt-1 truncate text-[9px] text-[var(--ink-primary)]">
+              {item.value}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)]">
+        <div className="space-y-1">
+          {plan.nodes.map((node, index) => (
+            <div
+              key={node.id}
+              className="flex min-w-0 items-center gap-2 rounded-[6px] border border-[var(--hairline)] bg-black/25 px-2.5 py-2"
+            >
+              <span className="technical w-5 shrink-0 text-[8px] text-[var(--ink-muted)]">
+                {String(index + 1).padStart(2, '0')}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[10px] font-medium text-[var(--ink-secondary)]">
+                  {node.label}
+                </p>
+                <p className="technical mt-0.5 truncate text-[8px] uppercase text-[var(--ink-muted)]">
+                  {node.kind}
+                  {node.model_id ? ` · ${node.model_id}` : ''}
+                </p>
+              </div>
+              <span className="technical shrink-0 text-[8px] text-[var(--ink-muted)]">
+                {node.est_latency_ms} ms
+              </span>
+            </div>
+          ))}
+        </div>
+
+        <div className="rounded-[6px] border border-[var(--hairline)] bg-black/25 p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="technical text-[8px] uppercase tracking-[0.08em] text-[var(--ink-muted)]">
+              DAG edges
+            </p>
+            <span className="technical text-[8px] text-[var(--ink-muted)]">
+              {plan.edges.length} TOTAL
+            </span>
+          </div>
+          {plan.edges.length > 0 ? (
+            <div className="mt-2 space-y-1">
+              {plan.edges.map(([source, target], index) => (
+                <div
+                  key={`${source}-${target}-${index}`}
+                  className="flex min-w-0 items-center gap-1.5 text-[9px] text-[var(--ink-secondary)]"
+                >
+                  <span className="technical min-w-0 truncate">{source}</span>
+                  <ChevronRight aria-hidden="true" size={10} className="shrink-0 text-[var(--ink-muted)]" />
+                  <span className="technical min-w-0 truncate">{target}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-2 text-[9px] text-[var(--ink-muted)]">No dependency edges.</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LiveMissionControl({
+  scenarios,
+  scenariosLoading,
+  scenariosError,
+  activeScenarioId,
+  onScenarioSelect,
+  activeScenario,
+  prompt,
+  onPromptChange,
+  tau,
+  onTauChange,
+  maxCostUsd,
+  onMaxCostUsdChange,
+  maxLatencyMs,
+  onMaxLatencyMsChange,
+  forceAdversarialCheck,
+  onForceAdversarialCheckChange,
+  attachedMedia,
+  onMediaAttached,
+  onMediaRemoved,
+  preview,
+  previewLoading,
+  previewError,
+  actionNotice,
+  onRun,
+  onRace,
+}: LiveMissionControlProps) {
   return (
     <section
       aria-label="Live mission control stages"
       className="grid grid-cols-1 gap-3 lg:grid-cols-12 lg:gap-4"
     >
       <div className="space-y-3 lg:col-span-5">
-        <article className="geist-glass rounded-[12px] p-4 sm:p-5">
-          <StageLabel number="01" checkpoint="CP-17" title="Request composer" />
-          <div className="mt-5 rounded-[8px] border border-[var(--hairline)] bg-black/35 p-4">
-            <div className="flex items-center justify-between">
-              <span className="technical text-[9px] uppercase tracking-[0.12em] text-[var(--ink-muted)]">
-                Prompt ingress
-              </span>
-              <span className="technical text-[9px] text-[var(--ink-muted)]">
-                0 / 8,000
-              </span>
-            </div>
-            <p className="mt-5 max-w-sm text-[13px] leading-6 text-[var(--ink-secondary)]">
-              The request composer and live routing controls will appear here.
-            </p>
-            <div className="mt-6 flex items-center justify-between border-t border-[var(--hairline)] pt-3">
-              <span className="technical text-[10px] text-[var(--ink-muted)]">
-                tau · cost ceiling · media
-              </span>
-              <button
-                type="button"
-                disabled
-                className="inline-flex items-center gap-2 rounded-[6px] bg-[#ededed] px-3 py-2 text-[11px] font-medium text-[#0a0a0a] opacity-45"
-              >
-                Run request <ArrowRight aria-hidden="true" size={13} />
-              </button>
-            </div>
-          </div>
-          <div className="mt-3 flex items-start gap-2 text-[11px] leading-5 text-[var(--ink-muted)]">
-            <CircleDot aria-hidden="true" size={13} className="mt-0.5 shrink-0" />
-            <span>Control surface reserved for the next checkpoint.</span>
-          </div>
-        </article>
-
-        <article className="geist-glass rounded-[12px] p-4 sm:p-5">
-          <StageLabel number="02" checkpoint="CP-17" title="Route preview" />
-          <div className="mt-5 flex min-h-36 flex-col items-center justify-center rounded-[8px] border border-dashed border-[var(--hairline-strong)] bg-black/20 px-5 text-center">
-            <GitBranch aria-hidden="true" size={18} className="text-[var(--ink-muted)]" />
-            <p className="mt-3 text-[12px] font-medium text-[var(--ink-secondary)]">
-              Routing intelligence, ready to inspect
-            </p>
-            <p className="mt-1 max-w-xs text-[11px] leading-5 text-[var(--ink-muted)]">
-              Capability scores, shortfall margin, and the Eco / Bal / Perf ladder will render here.
-            </p>
-          </div>
-        </article>
+        <ScenarioChips
+          scenarios={scenarios}
+          activeScenarioId={activeScenarioId}
+          onSelect={onScenarioSelect}
+          loading={scenariosLoading}
+          error={scenariosError}
+        />
+        <PromptComposer
+          prompt={prompt}
+          onPromptChange={onPromptChange}
+          tau={tau}
+          maxCostUsd={maxCostUsd}
+          onMaxCostUsdChange={onMaxCostUsdChange}
+          maxLatencyMs={maxLatencyMs}
+          onMaxLatencyMsChange={onMaxLatencyMsChange}
+          forceAdversarialCheck={forceAdversarialCheck}
+          onForceAdversarialCheckChange={onForceAdversarialCheckChange}
+          scenario={activeScenario}
+          attachedMedia={attachedMedia}
+          onMediaAttached={onMediaAttached}
+          onMediaRemoved={onMediaRemoved}
+          preview={preview}
+          previewLoading={previewLoading}
+          isRunning={false}
+          onRun={onRun}
+          onRace={onRace}
+        />
+        <TauDial
+          tau={tau}
+          onTauChange={onTauChange}
+          preview={preview}
+          previewLoading={previewLoading}
+          previewError={previewError}
+        />
       </div>
 
       <div className="space-y-3 lg:col-span-7">
         <article className="geist-glass rounded-[12px] p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <StageLabel number="03" checkpoint="CP-18" title="Execution topology" />
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <StageLabel number="01" checkpoint="CP-17" title="Compiled route preview" />
+              <p className="mt-2 max-w-lg text-[10px] leading-4 text-[var(--ink-muted)]">
+                Routing plan updates as the prompt, τ tolerance, and guardrails change.
+              </p>
+            </div>
             <span className="technical inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--hairline)] px-2 py-1 text-[9px] uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-muted)]" />
-              Awaiting stream
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  previewLoading ? 'bg-[var(--accent-amber)]' : 'bg-[var(--accent-cyan)]'
+                }`}
+              />
+              {previewLoading ? 'Compiling' : preview ? 'Preview ready' : '$0 preview'}
             </span>
           </div>
-
-          <div className="hairline-grid relative mt-5 flex min-h-[310px] flex-col justify-center overflow-hidden rounded-[8px] border border-[var(--hairline)] bg-black/25 p-4 sm:p-6">
-            <div className="pointer-events-none absolute inset-x-10 top-1/2 hidden h-px -translate-y-1/2 bg-gradient-to-r from-transparent via-white/15 to-transparent lg:block" />
-            <div className="relative grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-              {graphNodes.map(({ title, kind, icon: Icon }, index) => (
-                <div
-                  key={kind}
-                  className="rounded-[8px] border border-[var(--hairline)] bg-[#0b0b0b]/90 p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <Icon
-                      aria-hidden="true"
-                      size={14}
-                      className={index === 0 ? 'text-[var(--accent-blue)]' : 'text-[var(--ink-muted)]'}
-                    />
-                    <span className="technical text-[8px] tracking-[0.08em] text-[var(--ink-muted)]">
-                      {kind}
-                    </span>
-                  </div>
-                  <p className="mt-3 text-[11px] font-medium leading-4 text-[var(--ink-secondary)]">
-                    {title}
-                  </p>
-                  <p className="technical mt-2 text-[8px] uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-                    Not started
-                  </p>
-                </div>
-              ))}
-            </div>
-            <div className="relative mx-auto mt-7 flex w-fit items-center gap-2 rounded-[6px] border border-[var(--hairline)] bg-black/60 px-3 py-2">
-              <Workflow aria-hidden="true" size={13} className="text-[var(--accent-cyan)]" />
-              <span className="technical text-[9px] text-[var(--ink-secondary)]">
-                DAG stream surface · CP-18
-              </span>
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-[11px] text-[var(--ink-muted)]">
-              Live node state and token deltas will populate this canvas.
+          {previewError && (
+            <p
+              role="alert"
+              className="mt-3 rounded-[6px] border border-[rgba(238,0,0,0.2)] bg-[rgba(238,0,0,0.055)] px-3 py-2 text-[10px] leading-4 text-[#ff8c8c]"
+            >
+              Preview unavailable · {previewError}
             </p>
-            <div className="flex items-center gap-3">
-              <span className="technical text-[9px] text-[var(--ink-muted)]">
-                0 NODES
-              </span>
-              <span className="h-3 w-px bg-[var(--hairline-strong)]" />
-              <span className="technical text-[9px] text-[var(--ink-muted)]">
-                0 TOKENS
-              </span>
-            </div>
+          )}
+          <RoutePlanSummary plan={preview?.dag_plan ?? null} />
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline)] pt-3">
+            <p className="flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)]">
+              <CircleDot aria-hidden="true" size={11} />
+              Route preview does not invoke a generation model.
+            </p>
+            <span className="technical text-[9px] text-[var(--ink-muted)]">
+              {preview?.dag_plan.nodes.length ?? 0} NODES · {preview?.dag_plan.edges.length ?? 0} EDGES
+            </span>
           </div>
         </article>
 
         <article className="geist-glass rounded-[12px] p-4 sm:p-5">
-          <StageLabel number="04" checkpoint="CP-19" title="Stream events" />
+          <StageLabel number="02" checkpoint="CP-18" title="Interactive DAG" />
+          <div className="hairline-grid relative mt-4 flex min-h-32 flex-col justify-center overflow-hidden rounded-[8px] border border-dashed border-[var(--hairline-strong)] bg-black/20 px-4 py-5">
+            {preview?.dag_plan.nodes.length ? (
+              <div className="relative flex flex-wrap items-center justify-center gap-2">
+                {preview.dag_plan.nodes.map((node, index) => (
+                  <div key={node.id} className="flex items-center gap-2">
+                    <span className="max-w-[150px] truncate rounded-[6px] border border-white/10 bg-[#0a0a0a]/90 px-2.5 py-2 text-[9px] text-[var(--ink-secondary)]">
+                      <span className="technical block text-[7px] uppercase text-[var(--ink-muted)]">
+                        {node.kind}
+                      </span>
+                      {node.label}
+                    </span>
+                    {index < preview.dag_plan.nodes.length - 1 && (
+                      <ChevronRight
+                        aria-hidden="true"
+                        size={12}
+                        className="text-[var(--ink-muted)]"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-center justify-center gap-2 text-[10px] text-[var(--ink-muted)]">
+                <Workflow aria-hidden="true" size={13} />
+                <span>Interactive node graph is reserved for CP-18.</span>
+              </div>
+            )}
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-2">
+            <p className="text-[10px] text-[var(--ink-muted)]">
+              Static route topology is shown above; drag, inspect, and live node state arrive in CP-18.
+            </p>
+            <span className="technical shrink-0 text-[8px] text-[var(--ink-muted)]">
+              {preview?.dag_plan.nodes.length ?? 0} NODES
+            </span>
+          </div>
+        </article>
+
+        <article className="geist-glass rounded-[12px] p-4 sm:p-5">
+          <StageLabel number="03" checkpoint="CP-19" title="Streaming output" />
           <div className="mt-4 flex min-h-16 items-center gap-3 rounded-[8px] border border-[var(--hairline)] bg-black/25 px-4">
             <Clock3 aria-hidden="true" size={14} className="text-[var(--ink-muted)]" />
-            <p className="text-[11px] text-[var(--ink-muted)]">
-              The event timeline is idle until a request is submitted.
+            <p className="text-[10px] leading-5 text-[var(--ink-muted)]">
+              {actionNotice ??
+                'Run and frontier actions are staged for the CP-19 stream and comparison surfaces.'}
             </p>
-            <span className="technical ml-auto text-[9px] text-[var(--ink-muted)]">
+            <span className="technical ml-auto shrink-0 text-[9px] text-[var(--ink-muted)]">
               SSE · READY
             </span>
           </div>
@@ -312,6 +462,22 @@ export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [connection, setConnection] = useState<ConnectionState>('checking');
   const [activePanel, setActivePanel] = useState<PanelId>('live');
+  const [scenarios, setScenarios] = useState<ScenarioCard[]>([]);
+  const [scenariosLoading, setScenariosLoading] = useState(true);
+  const [scenariosError, setScenariosError] = useState<string | null>(null);
+  const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState('');
+  const [tau, setTau] = useState(0.04);
+  const [maxCostUsd, setMaxCostUsd] = useState(0.08);
+  const [maxLatencyMs, setMaxLatencyMs] = useState(25_000);
+  const [forceAdversarialCheck, setForceAdversarialCheck] = useState(false);
+  const [attachedMedia, setAttachedMedia] = useState<AttachedMedia | null>(null);
+  const [preview, setPreview] = useState<RoutePreviewResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const activeScenario =
+    scenarios.find((scenario) => scenario.id === activeScenarioId) ?? null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -343,6 +509,127 @@ export default function App() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+
+    const refreshPresets = async (): Promise<void> => {
+      try {
+        const result = await fetchPresets(controller.signal);
+        setScenarios(result.scenarios);
+        setScenariosError(null);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setScenariosError(
+            error instanceof Error ? error.message : 'Unable to load pathway presets.',
+          );
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setScenariosLoading(false);
+          timer = window.setTimeout(() => {
+            void refreshPresets();
+          }, 15_000);
+        }
+      }
+    };
+
+    void refreshPresets();
+    return () => {
+      controller.abort();
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const normalizedPrompt = prompt.trim();
+    if (normalizedPrompt.length === 0) {
+      setPreview(null);
+      setPreviewError(null);
+      setPreviewLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const request: InferRequest = {
+      prompt: normalizedPrompt,
+      tau,
+      max_cost_usd: maxCostUsd,
+      max_latency_ms: maxLatencyMs,
+      media_id: attachedMedia?.media_id ?? null,
+      force_adversarial_check: forceAdversarialCheck,
+    };
+    setPreviewLoading(true);
+    setPreviewError(null);
+
+    const timer = window.setTimeout(() => {
+      void previewRoute(request, controller.signal)
+        .then((result) => {
+          setPreview(result);
+        })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) {
+            setPreviewError(
+              error instanceof Error ? error.message : 'Unable to compile route preview.',
+            );
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setPreviewLoading(false);
+          }
+        });
+    }, 120);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    prompt,
+    tau,
+    maxCostUsd,
+    maxLatencyMs,
+    attachedMedia?.media_id,
+    forceAdversarialCheck,
+  ]);
+
+  useEffect(
+    () => () => {
+      if (attachedMedia) {
+        URL.revokeObjectURL(attachedMedia.object_url);
+      }
+    },
+    [attachedMedia],
+  );
+
+  const selectScenario = (scenario: ScenarioCard): void => {
+    setActiveScenarioId(scenario.id);
+    setPrompt(scenario.prompt);
+    setTau(scenario.default_tau);
+    setForceAdversarialCheck(scenario.force_adversarial_check);
+    setActionNotice(null);
+  };
+
+  const attachMedia = (media: AttachedMedia): void => {
+    setAttachedMedia(media);
+    setActionNotice(null);
+  };
+
+  const runRequest = (): void => {
+    setActionNotice(
+      'Execution will connect to the live SSE stream in CP-19. The current route preview is ready.',
+    );
+  };
+
+  const raceRequest = (): void => {
+    setActionNotice(
+      'Frontier comparison will connect to the dual-lane surface in CP-19.',
+    );
+  };
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
@@ -431,7 +718,40 @@ export default function App() {
           aria-labelledby={`tab-${activePanel}`}
         >
           {activePanel === 'live' ? (
-            <LiveMissionControl />
+            <LiveMissionControl
+              scenarios={scenarios}
+              scenariosLoading={scenariosLoading}
+              scenariosError={scenariosError}
+              activeScenarioId={activeScenarioId}
+              onScenarioSelect={selectScenario}
+              activeScenario={activeScenario}
+              prompt={prompt}
+              onPromptChange={(value) => {
+                setPrompt(value);
+                setActionNotice(null);
+              }}
+              tau={tau}
+              onTauChange={setTau}
+              maxCostUsd={maxCostUsd}
+              onMaxCostUsdChange={(value) =>
+                setMaxCostUsd(Math.min(0.25, Math.max(0.005, value)))
+              }
+              maxLatencyMs={maxLatencyMs}
+              onMaxLatencyMsChange={(value) =>
+                setMaxLatencyMs(Math.min(120_000, Math.max(1_000, value)))
+              }
+              forceAdversarialCheck={forceAdversarialCheck}
+              onForceAdversarialCheckChange={setForceAdversarialCheck}
+              attachedMedia={attachedMedia}
+              onMediaAttached={attachMedia}
+              onMediaRemoved={() => setAttachedMedia(null)}
+              preview={preview}
+              previewLoading={previewLoading}
+              previewError={previewError}
+              actionNotice={actionNotice}
+              onRun={runRequest}
+              onRace={raceRequest}
+            />
           ) : (
             <UpcomingPanel panel={activePanel} />
           )}
