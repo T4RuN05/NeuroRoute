@@ -37,6 +37,7 @@ class NeuroRouteState(TypedDict, total=False):
     final_answer: str
     citations: list[dict[str, Any]]
     confidence_eval: ConfidenceEvaluationResult | None
+    escalation_decision: Any
     escalated: bool
     escalations_used: int
     termination_reason: str

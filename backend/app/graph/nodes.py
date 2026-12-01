@@ -19,6 +19,11 @@ from app.core.schemas import (
     TokenUsage,
 )
 from app.engine.confidence import ConfidenceEngine, ConfidenceInput
+from app.graph.escalation import (
+    EscalationDecision,
+    build_escalation_prompt,
+    decide_escalation,
+)
 from app.graph.state import NeuroRouteState, safe_emit
 from app.router import complexity_estimator
 from app.router.complexity_estimator import ComplexityEstimate
@@ -713,6 +718,11 @@ def build_graph_nodes(
     async def confidence_node(state: NeuroRouteState) -> dict[str, Any]:
         request = state["request"]
         plan = state["dag_plan"]
+        media_blob = (
+            runtime.media_store.get(request.media_id)
+            if request.media_id is not None
+            else None
+        )
         verify_node = next(
             (
                 node
@@ -746,6 +756,7 @@ def build_graph_nodes(
                 ),
                 sandbox_result=state.get("sandbox_result"),
                 search_result=state.get("search_result"),
+                media_blob=media_blob,
             ),
             vertex_client=runtime.vertex_client,
         )
@@ -825,40 +836,197 @@ def build_graph_nodes(
 
     async def escalation_gate_node(state: NeuroRouteState) -> dict[str, Any]:
         started_at_ms = _start_node("escalation_gate")
+        decision = decide_escalation(state)
         confidence_eval = state.get("confidence_eval")
-        should_escalate = bool(
-            confidence_eval and confidence_eval.breakdown.should_escalate
-        )
         draft_answer = state.get("draft_answer", "")
-        termination_reason = (
-            "escalation_deferred_cp12" if should_escalate else "confident_pass"
+        threshold = float(
+            state["dag_plan"].decisions.get("stop_confidence_threshold", 0.78)
         )
+        composite_confidence = (
+            confidence_eval.breakdown.composite_score
+            if confidence_eval is not None
+            else None
+        )
+        reasoning_gaps = (
+            confidence_eval.verifier_result.reasoning_gaps
+            if confidence_eval is not None
+            and confidence_eval.verifier_result is not None
+            else []
+        )
+        if decision.should_escalate:
+            safe_emit(
+                "escalation_triggered",
+                {
+                    "from_model": decision.from_model,
+                    "to_model": decision.target_model,
+                    "thinking_level": decision.target_thinking_level,
+                    "budget_downgraded": decision.budget_downgraded,
+                    "est_next_cost_usd": decision.est_next_cost_usd,
+                    "composite_confidence": composite_confidence,
+                    "threshold": threshold,
+                    "reasoning_gaps": reasoning_gaps,
+                    "reasons": decision.reasons,
+                },
+            )
+            _record_node(
+                state,
+                node_id="escalation_gate",
+                kind="control",
+                started_at_ms=started_at_ms,
+                status="escalating",
+                metadata={
+                    "termination_reason": decision.termination_reason,
+                    "decision": decision.model_dump(mode="json"),
+                },
+            )
+            safe_emit(
+                "node_complete",
+                {
+                    "node_id": "escalation_gate",
+                    "should_escalate": True,
+                    "termination_reason": decision.termination_reason,
+                },
+            )
+            return {
+                "escalation_decision": decision,
+                "pre_escalation_answer": draft_answer,
+                "nodes": state["nodes"],
+            }
+
+        if decision.termination_reason in {"budget_capped", "latency_capped"}:
+            safe_emit(
+                "budget_guardrail",
+                {
+                    "termination_reason": decision.termination_reason,
+                    "current_cost_usd": decision.current_cost_usd,
+                    "est_next_cost_usd": decision.est_next_cost_usd,
+                    "max_cost_usd": state["request"].max_cost_usd,
+                    "elapsed_ms": decision.elapsed_ms,
+                    "max_latency_ms": state["request"].max_latency_ms,
+                    "reasons": decision.reasons,
+                },
+            )
         _record_node(
             state,
             node_id="escalation_gate",
             kind="control",
             started_at_ms=started_at_ms,
-            status="deferred" if should_escalate else "completed",
+            status="completed",
             metadata={
-                "should_escalate": should_escalate,
-                "termination_reason": termination_reason,
+                "should_escalate": False,
+                "termination_reason": decision.termination_reason,
+                "decision": decision.model_dump(mode="json"),
             },
         )
         safe_emit(
             "node_complete",
             {
                 "node_id": "escalation_gate",
-                "should_escalate": should_escalate,
-                "termination_reason": termination_reason,
+                "should_escalate": False,
+                "termination_reason": decision.termination_reason,
             },
         )
         return {
+            "escalation_decision": decision,
             "final_answer": draft_answer,
-            "pre_escalation_answer": draft_answer if should_escalate else None,
             "final_model": state["primary_model"],
             "escalated": False,
-            "escalations_used": 0,
-            "termination_reason": termination_reason,
+            "escalations_used": state.get("escalations_used", 0),
+            "termination_reason": decision.termination_reason,
+            "nodes": state["nodes"],
+        }
+
+    async def escalate_execute_node(state: NeuroRouteState) -> dict[str, Any]:
+        decision: EscalationDecision | None = state.get("escalation_decision")
+        if (
+            decision is None
+            or not decision.should_escalate
+            or decision.target_model is None
+            or decision.target_thinking_level is None
+            or decision.target_max_output_tokens is None
+        ):
+            raise RuntimeError("Escalation execution requires a complete decision")
+
+        node_id = "escalate_execute"
+        safe_emit(
+            "node_start",
+            {
+                "node_id": node_id,
+                "model_id": decision.target_model,
+                "thinking_level": decision.target_thinking_level,
+            },
+        )
+        started_at_ms = time.perf_counter() * 1000.0
+        escalation_prompt = build_escalation_prompt(state)
+        request = state["request"]
+        media_blob = (
+            runtime.media_store.get(request.media_id)
+            if request.media_id is not None
+            else None
+        )
+        contents: Any = (
+            build_gemini_parts(escalation_prompt, media_blob)
+            if media_blob is not None
+            else escalation_prompt
+        )
+        answer_parts: list[str] = []
+        final_event: StreamTextEvent | None = None
+        async for event in runtime.vertex_client.stream_text(
+            decision.target_model,
+            contents,
+            thinking_level=decision.target_thinking_level,
+            temperature=0.0,
+            max_output_tokens=decision.target_max_output_tokens,
+        ):
+            if event.is_final:
+                final_event = event
+            if event.text:
+                answer_parts.append(event.text)
+                safe_emit(
+                    "token_delta",
+                    {
+                        "node_id": node_id,
+                        "model_id": decision.target_model,
+                        "delta": event.text,
+                        "is_escalation": True,
+                    },
+                )
+        if final_event is None or final_event.usage is None:
+            raise RuntimeError("Escalation stream ended without final usage")
+        final_answer = "".join(answer_parts)
+        if not final_answer.strip():
+            raise RuntimeError("Escalation model returned an empty answer")
+
+        _record_node(
+            state,
+            node_id=node_id,
+            kind="escalation_generation",
+            started_at_ms=started_at_ms,
+            model_id=decision.target_model,
+            usage=final_event.usage,
+            metadata={
+                "location_used": final_event.location_used,
+                "budget_downgraded": decision.budget_downgraded,
+                "est_next_cost_usd": decision.est_next_cost_usd,
+            },
+        )
+        safe_emit(
+            "node_complete",
+            {
+                "node_id": node_id,
+                "model_id": decision.target_model,
+                "latency_ms": final_event.latency_ms,
+                "usage": _usage_payload(final_event.usage),
+                "is_escalation": True,
+            },
+        )
+        return {
+            "final_answer": final_answer,
+            "final_model": decision.target_model,
+            "pre_escalation_answer": state.get("draft_answer"),
+            "escalated": True,
+            "escalations_used": state.get("escalations_used", 0) + 1,
+            "termination_reason": "escalated_resolved",
             "nodes": state["nodes"],
         }
 
@@ -936,6 +1104,7 @@ def build_graph_nodes(
         "generate": generate_node,
         "confidence": confidence_node,
         "escalation_gate": escalation_gate_node,
+        "escalate_execute": escalate_execute_node,
         "finalize": finalize_node,
     }
 

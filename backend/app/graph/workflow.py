@@ -46,7 +46,19 @@ def build_neuroroute_graph(runtime: GraphRuntime | None = None) -> Any:
     graph.add_edge("multimodal", "confidence")
     graph.add_edge("generate", "confidence")
     graph.add_edge("confidence", "escalation_gate")
-    graph.add_edge("escalation_gate", "finalize")
+    graph.add_conditional_edges(
+        "escalation_gate",
+        lambda state: (
+            "escalate"
+            if state["escalation_decision"].should_escalate
+            else "finalize"
+        ),
+        {
+            "escalate": "escalate_execute",
+            "finalize": "finalize",
+        },
+    )
+    graph.add_edge("escalate_execute", "finalize")
     graph.add_edge("finalize", END)
     return graph.compile()
 

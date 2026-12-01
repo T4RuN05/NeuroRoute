@@ -19,6 +19,7 @@ from app.core.model_registry import (
 )
 from app.core.schemas import ConfidenceBreakdown, TokenUsage, VerifierResult
 from app.router.complexity_estimator import _get_embedding_model
+from app.services.multimodal import build_gemini_parts
 from app.services.rag_engine import RetrievedChunk
 from app.services.vertex_client import VertexClient
 from app.tools.python_sandbox import PythonSandboxResult
@@ -49,6 +50,7 @@ class ConfidenceInput(BaseModel):
     run_blackbox: bool = False
     force_adversarial_check: bool = False
     rag_chunks: list[RetrievedChunk] | None = None
+    media_blob: Any | None = None
     sandbox_result: PythonSandboxResult | None = None
     search_result: SearchGroundingResult | None = None
     raw_logprobs: list[float] | None = None
@@ -371,23 +373,35 @@ async def run_cross_tier_verifier(
     thinking_level = (
         "MINIMAL" if verifier_model == TIER1_MODEL_ID else "LOW"
     )
-    auditor_prompt = (
-        "You are an independent auditor. Check the draft answer against the user "
-        "request and supplied evidence. Do not assume the draft is correct. "
-        "Identify material factual or reasoning errors. Return a pass verdict only "
-        "when the answer is supported and correct; use flag for uncertainty and "
-        "fail for a material error.\n\n"
+    audit_prompt = (
         f"User request:\n{inp.prompt}\n\n"
         f"Draft answer:\n{inp.draft_answer}\n\n"
         f"Evidence:\n{_evidence_for_verifier(inp)}"
     )
+    contents: Any = (
+        build_gemini_parts(audit_prompt, inp.media_blob)
+        if inp.media_blob is not None
+        else audit_prompt
+    )
     generation = await vertex_client.generate_json(
         verifier_model,
-        auditor_prompt,
+        contents,
         response_schema=VerifierResult,
+        system_instruction=(
+            "You are an independent auditor. Check the draft answer against the "
+            "user request and supplied evidence. Do not assume the draft is "
+            "correct. Identify material factual or reasoning errors. Return a "
+            "pass verdict only when the answer is supported and correct; use "
+            "flag for uncertainty and fail for a material error. "
+            "factual_risk measures ONLY the risk that the draft answer contains "
+            "factual errors, hallucinations, math mistakes, or unsupported "
+            "claims—NOT whether the prompt's domain (finance, legal, medical, "
+            "compliance) is sensitive. An accurate, well-reasoned compliance "
+            "assessment must receive factual_risk='low'."
+        ),
         thinking_level=thinking_level,
         temperature=0.0,
-        max_output_tokens=320,
+        max_output_tokens=512 if inp.force_adversarial_check else 320,
     )
     verifier_result = generation.parsed
     if not isinstance(verifier_result, VerifierResult):
