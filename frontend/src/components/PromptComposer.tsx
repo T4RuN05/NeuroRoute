@@ -40,6 +40,7 @@ interface PromptComposerProps {
   previewLoading: boolean;
   isRunning: boolean;
   onRun: () => void;
+  onStop: () => void;
   onRace: () => void;
 }
 
@@ -81,6 +82,7 @@ export default function PromptComposer({
   previewLoading,
   isRunning,
   onRun,
+  onStop,
   onRace,
 }: PromptComposerProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -456,27 +458,30 @@ export default function PromptComposer({
               className="technical h-8 w-[108px] rounded-[6px] border border-white/10 bg-black/40 px-2 text-[11px] text-[var(--ink-primary)] outline-none focus:border-white/25"
             />
           </label>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={forceAdversarialCheck}
-            onClick={() => onForceAdversarialCheckChange(!forceAdversarialCheck)}
-            className="ml-auto inline-flex h-8 items-center gap-2 rounded-[6px] border border-white/10 px-2.5 text-[10px] text-[var(--ink-secondary)] transition-colors hover:border-white/20"
-          >
+          <label className="ml-auto inline-flex h-8 cursor-pointer select-none items-center gap-2 rounded-[6px] border border-white/10 px-2.5 text-[10px] text-[var(--ink-secondary)] transition-colors hover:border-white/20">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={forceAdversarialCheck}
+              onChange={(event) =>
+                onForceAdversarialCheckChange(event.currentTarget.checked)
+              }
+              className="peer sr-only"
+            />
             <ShieldCheck aria-hidden="true" size={13} />
-            Adversarial audit
+            <span>Adversarial audit</span>
             <span
-              className={`relative h-4 w-7 rounded-full transition-colors ${
+              className={`relative h-4 w-7 shrink-0 rounded-full transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent-cyan)] peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-[#111] ${
                 forceAdversarialCheck ? 'bg-[var(--accent-cyan)]' : 'bg-white/15'
               }`}
             >
               <span
                 className={`absolute top-0.5 h-3 w-3 rounded-full bg-[#0a0a0a] transition-transform ${
-                  forceAdversarialCheck ? 'translate-x-3.5' : 'translate-x-0.5'
+                  forceAdversarialCheck ? 'translate-x-3' : 'translate-x-0.5'
                 }`}
               />
             </span>
-          </button>
+          </label>
         </div>
       </div>
 
@@ -498,12 +503,12 @@ export default function PromptComposer({
         <div className="flex w-full items-center gap-2 sm:w-auto">
           <button
             type="button"
-            disabled={runDisabled}
-            onClick={onRun}
+            disabled={isRunning ? false : runDisabled}
+            onClick={isRunning ? onStop : onRun}
             className="inline-flex flex-1 items-center justify-center gap-2 rounded-[6px] bg-[#ededed] px-3.5 py-2.5 text-[11px] font-medium text-[#0a0a0a] transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40 sm:flex-none"
           >
-            {isRunning ? <Radio aria-hidden="true" size={13} /> : <Zap aria-hidden="true" size={13} />}
-            Run NeuroRoute
+            {isRunning ? <Square aria-hidden="true" size={12} /> : <Zap aria-hidden="true" size={13} />}
+            {isRunning ? 'Stop run' : 'Run NeuroRoute'}
           </button>
           <button
             type="button"

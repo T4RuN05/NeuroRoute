@@ -37,7 +37,7 @@ function budgetTone(status: ReplayAggregates['budget_status']): string {
   return 'border-[rgba(80,227,194,0.22)] bg-[rgba(80,227,194,0.07)] text-[var(--accent-cyan)]';
 }
 
-export default function SavingsTicker() {
+export default function SavingsTicker({ refreshKey = 0 }: { refreshKey?: number }) {
   const [aggregates, setAggregates] = useState<ReplayAggregates | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -74,7 +74,7 @@ export default function SavingsTicker() {
         window.clearTimeout(timer);
       }
     };
-  }, []);
+  }, [refreshKey]);
 
   const saved = aggregates?.net_savings_usd ?? 0;
   const savedInr = aggregates?.net_savings_inr ?? 0;

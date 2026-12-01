@@ -3,28 +3,39 @@ import {
   BarChart3,
   ChevronRight,
   CircleDot,
-  Clock3,
-  GitBranch,
   History,
   ShieldCheck,
   Workflow,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
-import { fetchHealth, fetchPresets, previewRoute } from './lib/api';
+import { ApiError, fetchHealth, fetchPresets, previewRoute } from './lib/api';
+import { streamPostSSE } from './lib/sse';
 import type {
+  ConfidenceBreakdown,
   DAGPlan,
+  DeltaSummaryData,
   HealthResponse,
   InferRequest,
+  NeuroRouteSSEEvent,
+  ReplayRecord,
   RoutePreviewResponse,
   ScenarioCard,
+  VerifierResult,
 } from './types/neuroroute';
 import PromptComposer, { type AttachedMedia } from './components/PromptComposer';
+import FrontierCompare, { type ComparisonLaneState } from './components/FrontierCompare';
+import StreamPanel, { type StreamPanelStatus } from './components/StreamPanel';
 import ScenarioChips from './components/ScenarioChips';
 import SavingsTicker from './components/SavingsTicker';
 import TauDial from './components/TauDial';
 import ExecutionDAG from './components/ExecutionDAG';
+import type {
+  EscalationOverlay,
+  NodeExecutionStatus,
+  NodeRuntimeState,
+} from './components/dag/dagLayout';
 
 type PanelId = 'live' | 'adversarial' | 'pareto' | 'replay';
 type ConnectionState = 'checking' | 'connected' | 'offline';
@@ -41,6 +52,80 @@ const tabs: TabDefinition[] = [
   { id: 'pareto', label: 'Pareto Frontier', icon: BarChart3 },
   { id: 'replay', label: 'Replay & Audit Log', icon: History },
 ];
+
+type RunView = 'single' | 'race';
+
+interface StreamFailure {
+  message: string;
+  status: number | null;
+}
+
+const EMPTY_LANE: ComparisonLaneState = {
+  answer: '',
+  activeNodeId: null,
+  modelId: null,
+  startedAtMs: null,
+  latencyMs: null,
+  costUsd: null,
+  completed: false,
+  error: null,
+};
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function runtimeFromReplay(record: ReplayRecord): Record<string, NodeRuntimeState> {
+  return record.nodes.reduce<Record<string, NodeRuntimeState>>(
+    (runtimeByNodeId, node) => {
+      const status: NodeExecutionStatus =
+        node.status === 'failed'
+          ? 'failed'
+          : node.status === 'escalated'
+            ? 'escalated'
+            : 'completed';
+      runtimeByNodeId[node.node_id] = {
+        status,
+        latencyMs: node.latency_ms,
+        costUsd: node.usage?.cost_usd,
+        modelId: node.model_id,
+        usage: node.usage,
+        metadata: node.metadata,
+      };
+      return runtimeByNodeId;
+    },
+    {},
+  );
+}
+
+function runtimeFromNodeComplete(
+  data: Extract<NeuroRouteSSEEvent, { event: 'node_complete' }>['data'],
+): NodeRuntimeState {
+  const metadata: Record<string, unknown> = {};
+  const omitted = new Set([
+    'node_id',
+    'kind',
+    'status',
+    'model_id',
+    'latency_ms',
+    'cost_usd',
+    'usage',
+    'lane',
+  ]);
+  for (const [key, value] of Object.entries(data)) {
+    if (!omitted.has(key)) {
+      metadata[key] = value;
+    }
+  }
+  return {
+    status: data.status === 'failed' || typeof data.error === 'string' ? 'failed' : 'completed',
+    latencyMs: numberOrNull(data.latency_ms) ?? undefined,
+    costUsd: numberOrNull(data.cost_usd) ?? data.usage?.cost_usd ?? undefined,
+    modelId: data.model_id ?? null,
+    usage: data.usage ?? null,
+    metadata,
+  };
+}
 
 const placeholders: Record<
   Exclude<PanelId, 'live'>,
@@ -110,30 +195,6 @@ function BackendIndicator({
   );
 }
 
-function StageLabel({
-  number,
-  checkpoint,
-  title,
-}: {
-  number: string;
-  checkpoint: string;
-  title: string;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <div className="flex items-center gap-2.5">
-        <span className="technical text-[10px] text-[var(--ink-muted)]">{number}</span>
-        <h2 className="text-[13px] font-medium tracking-[-0.02em] text-[var(--ink-primary)]">
-          {title}
-        </h2>
-      </div>
-      <span className="technical rounded-[6px] border border-[var(--hairline)] px-1.5 py-1 text-[9px] text-[var(--ink-muted)]">
-        {checkpoint}
-      </span>
-    </div>
-  );
-}
-
 interface LiveMissionControlProps {
   scenarios: ScenarioCard[];
   scenariosLoading: boolean;
@@ -157,101 +218,29 @@ interface LiveMissionControlProps {
   preview: RoutePreviewResponse | null;
   previewLoading: boolean;
   previewError: string | null;
-  actionNotice: string | null;
+  activePlan: DAGPlan | null;
+  runtimeByNodeId: Record<string, NodeRuntimeState>;
+  escalation: EscalationOverlay | null;
+  runView: RunView;
+  isRunning: boolean;
+  streamStatus: StreamPanelStatus;
+  activeNodeId: string | null;
+  activeModel: string | null;
+  answer: string;
+  preEscalationAnswer: string | null;
+  budgetGuardrail: string | null;
+  runFailure: StreamFailure | null;
+  record: ReplayRecord | null;
+  confidence: ConfidenceBreakdown | null;
+  verifierResult: VerifierResult | null;
+  comparisonStartedAtMs: number | null;
+  neurorouteLane: ComparisonLaneState;
+  frontierLane: ComparisonLaneState;
+  comparisonSummary: DeltaSummaryData | null;
   onRun: () => void;
   onRace: () => void;
-}
-
-function RoutePlanSummary({ plan }: { plan: DAGPlan | null }) {
-  if (!plan) {
-    return (
-      <div className="mt-4 flex min-h-24 flex-col items-center justify-center rounded-[8px] border border-dashed border-[var(--hairline-strong)] bg-black/20 px-4 text-center">
-        <GitBranch aria-hidden="true" size={16} className="text-[var(--ink-muted)]" />
-        <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
-          Enter a prompt to compile its route and execution graph.
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-4">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {[
-          { label: 'Pathway', value: plan.pathway },
-          { label: 'Model', value: plan.selected_model },
-          { label: 'Estimated cost', value: `$${plan.est_cost_usd.toFixed(4)}` },
-          { label: 'Estimated latency', value: `${plan.est_latency_ms} ms` },
-        ].map((item) => (
-          <div
-            key={item.label}
-            className="min-w-0 rounded-[6px] border border-[var(--hairline)] bg-black/25 px-2.5 py-2"
-          >
-            <p className="technical text-[8px] uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-              {item.label}
-            </p>
-            <p className="technical mt-1 truncate text-[9px] text-[var(--ink-primary)]">
-              {item.value}
-            </p>
-          </div>
-        ))}
-      </div>
-
-      <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)]">
-        <div className="space-y-1">
-          {plan.nodes.map((node, index) => (
-            <div
-              key={node.id}
-              className="flex min-w-0 items-center gap-2 rounded-[6px] border border-[var(--hairline)] bg-black/25 px-2.5 py-2"
-            >
-              <span className="technical w-5 shrink-0 text-[8px] text-[var(--ink-muted)]">
-                {String(index + 1).padStart(2, '0')}
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[10px] font-medium text-[var(--ink-secondary)]">
-                  {node.label}
-                </p>
-                <p className="technical mt-0.5 truncate text-[8px] uppercase text-[var(--ink-muted)]">
-                  {node.kind}
-                  {node.model_id ? ` · ${node.model_id}` : ''}
-                </p>
-              </div>
-              <span className="technical shrink-0 text-[8px] text-[var(--ink-muted)]">
-                {node.est_latency_ms} ms
-              </span>
-            </div>
-          ))}
-        </div>
-
-        <div className="rounded-[6px] border border-[var(--hairline)] bg-black/25 p-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="technical text-[8px] uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-              DAG edges
-            </p>
-            <span className="technical text-[8px] text-[var(--ink-muted)]">
-              {plan.edges.length} TOTAL
-            </span>
-          </div>
-          {plan.edges.length > 0 ? (
-            <div className="mt-2 space-y-1">
-              {plan.edges.map(([source, target], index) => (
-                <div
-                  key={`${source}-${target}-${index}`}
-                  className="flex min-w-0 items-center gap-1.5 text-[9px] text-[var(--ink-secondary)]"
-                >
-                  <span className="technical min-w-0 truncate">{source}</span>
-                  <ChevronRight aria-hidden="true" size={10} className="shrink-0 text-[var(--ink-muted)]" />
-                  <span className="technical min-w-0 truncate">{target}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="mt-2 text-[9px] text-[var(--ink-muted)]">No dependency edges.</p>
-          )}
-        </div>
-      </div>
-    </div>
-  );
+  onStop: () => void;
+  onComparisonBack: () => void;
 }
 
 function LiveMissionControl({
@@ -277,9 +266,29 @@ function LiveMissionControl({
   preview,
   previewLoading,
   previewError,
-  actionNotice,
+  activePlan,
+  runtimeByNodeId,
+  escalation,
+  runView,
+  isRunning,
+  streamStatus,
+  activeNodeId,
+  activeModel,
+  answer,
+  preEscalationAnswer,
+  budgetGuardrail,
+  runFailure,
+  record,
+  confidence,
+  verifierResult,
+  comparisonStartedAtMs,
+  neurorouteLane,
+  frontierLane,
+  comparisonSummary,
   onRun,
   onRace,
+  onStop,
+  onComparisonBack,
 }: LiveMissionControlProps) {
   return (
     <section
@@ -310,8 +319,9 @@ function LiveMissionControl({
           onMediaRemoved={onMediaRemoved}
           preview={preview}
           previewLoading={previewLoading}
-          isRunning={false}
+          isRunning={isRunning}
           onRun={onRun}
+          onStop={onStop}
           onRace={onRace}
         />
         <TauDial
@@ -324,58 +334,52 @@ function LiveMissionControl({
       </div>
 
       <div className="space-y-3 lg:col-span-7">
-        <article className="geist-glass rounded-[12px] p-4 sm:p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <StageLabel number="01" checkpoint="CP-17" title="Compiled route preview" />
-              <p className="mt-2 max-w-lg text-[10px] leading-4 text-[var(--ink-muted)]">
-                Routing plan updates as the prompt, τ tolerance, and guardrails change.
-              </p>
-            </div>
-            <span className="technical inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--hairline)] px-2 py-1 text-[9px] uppercase tracking-[0.08em] text-[var(--ink-muted)]">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  previewLoading ? 'bg-[var(--accent-amber)]' : 'bg-[var(--accent-cyan)]'
-                }`}
-              />
-              {previewLoading ? 'Compiling' : preview ? 'Preview ready' : '$0 preview'}
-            </span>
-          </div>
-          {previewError && (
-            <p
-              role="alert"
-              className="mt-3 rounded-[6px] border border-[rgba(238,0,0,0.2)] bg-[rgba(238,0,0,0.055)] px-3 py-2 text-[10px] leading-4 text-[#ff8c8c]"
-            >
-              Preview unavailable · {previewError}
-            </p>
-          )}
-          <RoutePlanSummary plan={preview?.dag_plan ?? null} />
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline)] pt-3">
-            <p className="flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)]">
-              <CircleDot aria-hidden="true" size={11} />
-              Route preview does not invoke a generation model.
-            </p>
-            <span className="technical text-[9px] text-[var(--ink-muted)]">
-              {preview?.dag_plan.nodes.length ?? 0} NODES · {preview?.dag_plan.edges.length ?? 0} EDGES
-            </span>
-          </div>
-        </article>
-
-        <ExecutionDAG plan={preview?.dag_plan ?? null} />
-
-        <article className="geist-glass rounded-[12px] p-4 sm:p-5">
-          <StageLabel number="03" checkpoint="CP-19" title="Streaming output" />
-          <div className="mt-4 flex min-h-16 items-center gap-3 rounded-[8px] border border-[var(--hairline)] bg-black/25 px-4">
-            <Clock3 aria-hidden="true" size={14} className="text-[var(--ink-muted)]" />
-            <p className="text-[10px] leading-5 text-[var(--ink-muted)]">
-              {actionNotice ??
-                'Run and frontier actions are staged for the CP-19 stream and comparison surfaces.'}
-            </p>
-            <span className="technical ml-auto shrink-0 text-[9px] text-[var(--ink-muted)]">
-              SSE · READY
-            </span>
-          </div>
-        </article>
+        {previewError && (
+          <p
+            role="alert"
+            className="rounded-[8px] border border-[rgba(238,0,0,0.2)] bg-[rgba(238,0,0,0.055)] px-3 py-2 text-[10px] leading-4 text-[#ff8c8c]"
+          >
+            Preview unavailable · {previewError}
+          </p>
+        )}
+        <ExecutionDAG
+          plan={activePlan ?? preview?.dag_plan ?? null}
+          runtimeByNodeId={runtimeByNodeId}
+          escalation={escalation}
+        />
+        {runView === 'single' ? (
+          <StreamPanel
+            status={streamStatus}
+            isRunning={isRunning}
+            activeNodeId={activeNodeId}
+            activeModel={activeModel}
+            answer={answer}
+            preEscalationAnswer={preEscalationAnswer}
+            budgetGuardrail={budgetGuardrail}
+            error={runFailure?.message ?? null}
+            errorStatus={runFailure?.status ?? null}
+            record={record}
+            confidence={confidence}
+            verifierResult={verifierResult}
+            runtimeByNodeId={runtimeByNodeId}
+            onStop={onStop}
+          />
+        ) : (
+          <FrontierCompare
+            isRunning={isRunning}
+            startedAtMs={comparisonStartedAtMs}
+            pathway={activePlan?.pathway ?? preview?.dag_plan.pathway ?? null}
+            neuroroute={neurorouteLane}
+            frontier={frontierLane}
+            preEscalationAnswer={preEscalationAnswer}
+            summary={comparisonSummary}
+            error={runFailure?.message ?? null}
+            errorStatus={runFailure?.status ?? null}
+            stopped={streamStatus === 'stopped'}
+            onStop={onStop}
+            onBack={onComparisonBack}
+          />
+        )}
       </div>
     </section>
   );
@@ -424,6 +428,8 @@ function UpcomingPanel({
 export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [connection, setConnection] = useState<ConnectionState>('checking');
+  const [healthRefreshKey, setHealthRefreshKey] = useState(0);
+  const [telemetryRefreshKey, setTelemetryRefreshKey] = useState(0);
   const [activePanel, setActivePanel] = useState<PanelId>('live');
   const [scenarios, setScenarios] = useState<ScenarioCard[]>([]);
   const [scenariosLoading, setScenariosLoading] = useState(true);
@@ -438,7 +444,33 @@ export default function App() {
   const [preview, setPreview] = useState<RoutePreviewResponse | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [runView, setRunView] = useState<RunView>('single');
+  const [isRunning, setIsRunning] = useState(false);
+  const [streamStatus, setStreamStatus] = useState<StreamPanelStatus>('idle');
+  const [activePlan, setActivePlan] = useState<DAGPlan | null>(null);
+  const [runtimeByNodeId, setRuntimeByNodeId] = useState<
+    Record<string, NodeRuntimeState>
+  >({});
+  const [escalation, setEscalation] = useState<EscalationOverlay | null>(null);
+  const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
+  const [activeModel, setActiveModel] = useState<string | null>(null);
+  const [answer, setAnswer] = useState('');
+  const [preEscalationAnswer, setPreEscalationAnswer] = useState<string | null>(null);
+  const [budgetGuardrail, setBudgetGuardrail] = useState<string | null>(null);
+  const [runFailure, setRunFailure] = useState<StreamFailure | null>(null);
+  const [record, setRecord] = useState<ReplayRecord | null>(null);
+  const [confidence, setConfidence] = useState<ConfidenceBreakdown | null>(null);
+  const [verifierResult, setVerifierResult] = useState<VerifierResult | null>(null);
+  const [comparisonStartedAtMs, setComparisonStartedAtMs] = useState<number | null>(null);
+  const [neurorouteLane, setNeurorouteLane] =
+    useState<ComparisonLaneState>(EMPTY_LANE);
+  const [frontierLane, setFrontierLane] =
+    useState<ComparisonLaneState>(EMPTY_LANE);
+  const [comparisonSummary, setComparisonSummary] =
+    useState<DeltaSummaryData | null>(null);
+  const controllerRef = useRef<AbortController | null>(null);
+  const answerRef = useRef('');
+  const preEscalationAnswerRef = useRef<string | null>(null);
   const activeScenario =
     scenarios.find((scenario) => scenario.id === activeScenarioId) ?? null;
 
@@ -471,7 +503,7 @@ export default function App() {
         window.clearTimeout(timer);
       }
     };
-  }, []);
+  }, [healthRefreshKey]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -569,29 +601,386 @@ export default function App() {
     [attachedMedia],
   );
 
+  const clearRunArtifacts = (): void => {
+    if (controllerRef.current) {
+      return;
+    }
+    setRunView('single');
+    setStreamStatus('idle');
+    setActivePlan(null);
+    setRuntimeByNodeId({});
+    setEscalation(null);
+    setActiveNodeId(null);
+    setActiveModel(null);
+    setAnswer('');
+    answerRef.current = '';
+    setPreEscalationAnswer(null);
+    preEscalationAnswerRef.current = null;
+    setBudgetGuardrail(null);
+    setRunFailure(null);
+    setRecord(null);
+    setConfidence(null);
+    setVerifierResult(null);
+    setComparisonStartedAtMs(null);
+    setNeurorouteLane(EMPTY_LANE);
+    setFrontierLane(EMPTY_LANE);
+    setComparisonSummary(null);
+  };
+
+  const handleStreamEvent = (
+    event: NeuroRouteSSEEvent,
+    mode: RunView,
+  ): boolean => {
+    switch (event.event) {
+      case 'dag_compiled':
+        setActivePlan(event.data.dag_plan);
+        return false;
+      case 'node_start': {
+        const { node_id: nodeId, model_id: modelId, thinking_level: thinkingLevel } =
+          event.data;
+        const lane = mode === 'race' ? event.data.lane ?? 'neuroroute' : 'neuroroute';
+        if (lane === 'frontier') {
+          setFrontierLane((current) => ({
+            ...current,
+            activeNodeId: nodeId,
+            modelId: modelId ?? current.modelId,
+            startedAtMs: current.startedAtMs ?? Date.now(),
+          }));
+          return false;
+        }
+        setActiveNodeId(nodeId);
+        setActiveModel(modelId ?? null);
+        setRuntimeByNodeId((current) => ({
+          ...current,
+          [nodeId]: {
+            ...current[nodeId],
+            status: 'running',
+            modelId: modelId ?? current[nodeId]?.modelId ?? null,
+            thinkingLevel: thinkingLevel ?? current[nodeId]?.thinkingLevel ?? null,
+          },
+        }));
+        if (nodeId === 'escalate_execute') {
+          setEscalation((current) =>
+            current
+              ? {
+                  ...current,
+                  status: 'running',
+                  toModel: modelId ?? current.toModel,
+                  thinkingLevel: thinkingLevel ?? current.thinkingLevel,
+                }
+              : current,
+          );
+        }
+        setNeurorouteLane((current) => ({
+          ...current,
+          activeNodeId: nodeId,
+          modelId: modelId ?? current.modelId,
+          startedAtMs: current.startedAtMs ?? Date.now(),
+        }));
+        return false;
+      }
+      case 'token_delta': {
+        const lane = mode === 'race' ? event.data.lane ?? 'neuroroute' : 'neuroroute';
+        if (lane === 'frontier') {
+          setFrontierLane((current) => ({
+            ...current,
+            answer: current.answer + event.data.delta,
+            modelId: event.data.model_id,
+          }));
+          return false;
+        }
+        if (event.data.is_escalation && preEscalationAnswerRef.current === null) {
+          preEscalationAnswerRef.current = answerRef.current;
+          setPreEscalationAnswer(answerRef.current);
+        }
+        answerRef.current += event.data.delta;
+        setAnswer(answerRef.current);
+        setActiveModel(event.data.model_id);
+        setNeurorouteLane((current) => ({
+          ...current,
+          answer: current.answer + event.data.delta,
+          modelId: event.data.model_id,
+        }));
+        return false;
+      }
+      case 'node_complete': {
+        const lane = mode === 'race' ? event.data.lane ?? 'neuroroute' : 'neuroroute';
+        if (lane === 'frontier') {
+          setFrontierLane((current) => ({
+            ...current,
+            activeNodeId: null,
+            modelId: event.data.model_id ?? current.modelId,
+          }));
+          return false;
+        }
+        const runtime = runtimeFromNodeComplete(event.data);
+        setRuntimeByNodeId((current) => ({
+          ...current,
+          [event.data.node_id]: {
+            ...current[event.data.node_id],
+            ...runtime,
+          },
+        }));
+        setActiveNodeId((current) =>
+          current === event.data.node_id ? null : current,
+        );
+        if (event.data.node_id === 'escalate_execute') {
+          setEscalation((current) =>
+            current
+              ? {
+                  ...current,
+                  status: runtime.status,
+                  latencyMs: runtime.latencyMs,
+                  costUsd: runtime.costUsd,
+                  usage: runtime.usage,
+                  metadata: runtime.metadata,
+                }
+              : current,
+          );
+        }
+        return false;
+      }
+      case 'confidence_scored':
+        setConfidence(event.data.breakdown);
+        setVerifierResult(event.data.verifier_result);
+        return false;
+      case 'escalation_triggered': {
+        const toModel = event.data.to_model;
+        if (toModel) {
+          setEscalation({
+            fromNodeId: 'confidence_check',
+            fromModel: event.data.from_model,
+            toModel,
+            thinkingLevel: event.data.thinking_level,
+            status: 'escalated',
+            reasons: [...event.data.reasons, ...event.data.reasoning_gaps],
+            metadata: {
+              budget_downgraded: event.data.budget_downgraded,
+              composite_confidence: event.data.composite_confidence,
+              threshold: event.data.threshold,
+              est_next_cost_usd: event.data.est_next_cost_usd,
+            },
+          });
+        }
+        setStreamStatus('escalated');
+        return false;
+      }
+      case 'budget_guardrail': {
+        if ('termination_reason' in event.data) {
+          const reasons = event.data.reasons.join('; ');
+          setBudgetGuardrail(
+            reasons
+              ? `${event.data.termination_reason} · ${reasons}`
+              : event.data.termination_reason,
+          );
+          setStreamStatus('blocked');
+        } else if (event.data.status === 'blocked') {
+          setBudgetGuardrail(
+            `Daily budget blocked · $${event.data.daily_spend_usd.toFixed(4)} of $${event.data.daily_cap_usd.toFixed(4)} spent.`,
+          );
+          setStreamStatus('blocked');
+        } else if (event.data.status === 'economy_override') {
+          setBudgetGuardrail('Economy override active for this run.');
+        }
+        return false;
+      }
+      case 'run_complete':
+        setRecord(event.data);
+        setActivePlan(event.data.dag_plan);
+        setRuntimeByNodeId(runtimeFromReplay(event.data));
+        setAnswer(event.data.answer);
+        answerRef.current = event.data.answer;
+        setPreEscalationAnswer(event.data.pre_escalation_answer);
+        preEscalationAnswerRef.current = event.data.pre_escalation_answer;
+        setConfidence(event.data.confidence);
+        setActiveModel(event.data.final_model);
+        setActiveNodeId(null);
+        setNeurorouteLane((current) => ({
+          ...current,
+          answer: event.data.answer,
+          modelId: event.data.final_model,
+          costUsd:
+            mode === 'single' ? event.data.total_cost_usd : current.costUsd,
+          latencyMs:
+            mode === 'single' ? event.data.total_latency_ms : current.latencyMs,
+          completed: mode === 'single' || current.completed,
+          activeNodeId: null,
+        }));
+        if (mode === 'single') {
+          setStreamStatus('completed');
+          setHealthRefreshKey((current) => current + 1);
+          setTelemetryRefreshKey((current) => current + 1);
+          return true;
+        }
+        return false;
+      case 'lane_complete': {
+        const complete = (current: ComparisonLaneState): ComparisonLaneState => ({
+          ...current,
+          activeNodeId: null,
+          modelId: event.data.model,
+          costUsd: event.data.cost_usd,
+          latencyMs: event.data.latency_ms,
+          completed: true,
+        });
+        if (event.data.lane === 'frontier') {
+          setFrontierLane(complete);
+        } else {
+          setNeurorouteLane(complete);
+        }
+        return false;
+      }
+      case 'delta_summary':
+        setComparisonSummary(event.data);
+        setNeurorouteLane((current) => ({
+          ...current,
+          modelId: event.data.neuroroute_model,
+          costUsd: event.data.neuroroute_cost_usd,
+          latencyMs: event.data.neuroroute_latency_ms,
+          completed: true,
+          activeNodeId: null,
+        }));
+        setFrontierLane((current) => ({
+          ...current,
+          modelId: event.data.frontier_model,
+          costUsd: event.data.frontier_cost_usd,
+          latencyMs: event.data.frontier_latency_ms,
+          completed: true,
+          activeNodeId: null,
+        }));
+        setStreamStatus('completed');
+        setHealthRefreshKey((current) => current + 1);
+        setTelemetryRefreshKey((current) => current + 1);
+        return true;
+      case 'error':
+        setRunFailure({ message: event.data.message, status: null });
+        setStreamStatus('error');
+        if (event.data.lane === 'frontier') {
+          setFrontierLane((current) => ({
+            ...current,
+            error: event.data.message,
+          }));
+        } else if (mode === 'race') {
+          setNeurorouteLane((current) => ({
+            ...current,
+            error: event.data.message,
+          }));
+        }
+        const failedNodeId = event.data.node_id;
+        if (failedNodeId) {
+          setRuntimeByNodeId((current) => ({
+            ...current,
+            [failedNodeId]: {
+              ...current[failedNodeId],
+              status: 'failed',
+              metadata: { error: event.data.message },
+            },
+          }));
+        }
+        return false;
+    }
+  };
+
+  const startRun = (mode: RunView): void => {
+    if (controllerRef.current || prompt.trim().length === 0) {
+      return;
+    }
+    clearRunArtifacts();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    const startedAt = Date.now();
+    const request: InferRequest = {
+      prompt: prompt.trim(),
+      tau,
+      max_cost_usd: maxCostUsd,
+      max_latency_ms: maxLatencyMs,
+      media_id: attachedMedia?.media_id ?? null,
+      force_adversarial_check: forceAdversarialCheck,
+    };
+    let terminalEventReceived = false;
+    let serverErrorReceived = false;
+    setRunView(mode);
+    setIsRunning(true);
+    setStreamStatus('streaming');
+    setRunFailure(null);
+    setComparisonStartedAtMs(mode === 'race' ? startedAt : null);
+    if (mode === 'race') {
+      setNeurorouteLane({ ...EMPTY_LANE, startedAtMs: startedAt });
+      setFrontierLane({ ...EMPTY_LANE, startedAtMs: startedAt });
+    }
+
+    void streamPostSSE(
+      mode === 'race' ? '/api/compare/frontier' : '/api/infer/stream',
+      request,
+      {
+        signal: controller.signal,
+        onEvent: (event) => {
+          if (event.event === 'error') {
+            serverErrorReceived = true;
+          }
+          if (handleStreamEvent(event, mode)) {
+            terminalEventReceived = true;
+          }
+        },
+      },
+    )
+      .then(() => {
+        if (
+          !controller.signal.aborted &&
+          !terminalEventReceived &&
+          !serverErrorReceived
+        ) {
+          const expected = mode === 'race' ? 'delta_summary' : 'run_complete';
+          setRunFailure({
+            message: `The stream ended before the ${expected} event arrived.`,
+            status: null,
+          });
+          setStreamStatus('error');
+        }
+      })
+      .catch((caught: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        const failure: StreamFailure = {
+          message:
+            caught instanceof Error
+              ? caught.message
+              : 'Unable to start the inference stream.',
+          status: caught instanceof ApiError ? caught.status : null,
+        };
+        setRunFailure(failure);
+        setStreamStatus(failure.status === 429 ? 'blocked' : 'error');
+        if (mode === 'race') {
+          setNeurorouteLane((current) => ({ ...current, error: failure.message }));
+          setFrontierLane((current) => ({ ...current, error: failure.message }));
+        }
+      })
+      .finally(() => {
+        if (controllerRef.current === controller) {
+          controllerRef.current = null;
+        }
+        setIsRunning(false);
+      });
+  };
+
+  const stopRun = (): void => {
+    if (controllerRef.current) {
+      setStreamStatus('stopped');
+      controllerRef.current.abort();
+    }
+  };
+
   const selectScenario = (scenario: ScenarioCard): void => {
+    clearRunArtifacts();
     setActiveScenarioId(scenario.id);
     setPrompt(scenario.prompt);
     setTau(scenario.default_tau);
     setForceAdversarialCheck(scenario.force_adversarial_check);
-    setActionNotice(null);
   };
 
   const attachMedia = (media: AttachedMedia): void => {
+    clearRunArtifacts();
     setAttachedMedia(media);
-    setActionNotice(null);
-  };
-
-  const runRequest = (): void => {
-    setActionNotice(
-      'Execution will connect to the live SSE stream in CP-19. The current route preview is ready.',
-    );
-  };
-
-  const raceRequest = (): void => {
-    setActionNotice(
-      'Frontier comparison will connect to the dual-lane surface in CP-19.',
-    );
   };
 
   return (
@@ -619,7 +1008,7 @@ export default function App() {
         </div>
         <div className="border-t border-[var(--hairline)] bg-[#050505]/80">
           <div className="mx-auto max-w-[1600px] px-4 sm:px-6 lg:px-8">
-            <SavingsTicker />
+            <SavingsTicker refreshKey={telemetryRefreshKey} />
           </div>
         </div>
       </header>
@@ -690,30 +1079,61 @@ export default function App() {
               activeScenario={activeScenario}
               prompt={prompt}
               onPromptChange={(value) => {
+                clearRunArtifacts();
                 setPrompt(value);
-                setActionNotice(null);
               }}
               tau={tau}
-              onTauChange={setTau}
+              onTauChange={(value) => {
+                clearRunArtifacts();
+                setTau(value);
+              }}
               maxCostUsd={maxCostUsd}
-              onMaxCostUsdChange={(value) =>
-                setMaxCostUsd(Math.min(0.25, Math.max(0.005, value)))
-              }
+              onMaxCostUsdChange={(value) => {
+                clearRunArtifacts();
+                setMaxCostUsd(Math.min(0.25, Math.max(0.005, value)));
+              }}
               maxLatencyMs={maxLatencyMs}
-              onMaxLatencyMsChange={(value) =>
-                setMaxLatencyMs(Math.min(120_000, Math.max(1_000, value)))
-              }
+              onMaxLatencyMsChange={(value) => {
+                clearRunArtifacts();
+                setMaxLatencyMs(Math.min(120_000, Math.max(1_000, value)));
+              }}
               forceAdversarialCheck={forceAdversarialCheck}
-              onForceAdversarialCheckChange={setForceAdversarialCheck}
+              onForceAdversarialCheckChange={(value) => {
+                clearRunArtifacts();
+                setForceAdversarialCheck(value);
+              }}
               attachedMedia={attachedMedia}
               onMediaAttached={attachMedia}
-              onMediaRemoved={() => setAttachedMedia(null)}
+              onMediaRemoved={() => {
+                clearRunArtifacts();
+                setAttachedMedia(null);
+              }}
               preview={preview}
               previewLoading={previewLoading}
               previewError={previewError}
-              actionNotice={actionNotice}
-              onRun={runRequest}
-              onRace={raceRequest}
+              activePlan={activePlan}
+              runtimeByNodeId={runtimeByNodeId}
+              escalation={escalation}
+              runView={runView}
+              isRunning={isRunning}
+              streamStatus={streamStatus}
+              activeNodeId={activeNodeId}
+              activeModel={activeModel}
+              answer={answer}
+              preEscalationAnswer={preEscalationAnswer}
+              budgetGuardrail={budgetGuardrail}
+              runFailure={runFailure}
+              record={record}
+              confidence={confidence}
+              verifierResult={verifierResult}
+              comparisonStartedAtMs={comparisonStartedAtMs}
+              neurorouteLane={neurorouteLane}
+              frontierLane={frontierLane}
+              comparisonSummary={comparisonSummary}
+              onRun={() => startRun('single')}
+              onRace={() => startRun('race')}
+              onStop={stopRun}
+              onComparisonBack={() => setRunView('single')}
             />
           ) : (
             <UpcomingPanel panel={activePanel} />
