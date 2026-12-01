@@ -11,13 +11,17 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.api.rate_limit import enforce_rate_limit
 from app.core.config import get_settings
-from app.core.model_registry import TIER3_MODEL_ID
+from app.core.model_registry import (
+    EMBEDDING_MODEL_ID,
+    TIER1_MODEL_ID,
+    TIER2_MODEL_ID,
+    TIER3_MODEL_ID,
+)
 from app.core.schemas import InferRequest, ReplayRecord
 from app.graph.workflow import stream_neuroroute
 from app.router.complexity_estimator import estimate_async
 from app.router.dag_compiler import compile_dag
 from app.router.shortfall_matcher import (
-    GENERATIVE_TIERS,
     match_model,
     route_ladder,
 )
@@ -57,8 +61,10 @@ def _budget_block_response(
     return JSONResponse(
         status_code=429,
         content={
-            "error": "daily_budget_exceeded",
-            "budget": budget.model_dump(mode="json"),
+            "detail": "Daily USD budget cap reached",
+            "budget_status": budget.status,
+            "daily_spend_usd": budget.daily_spend_usd,
+            "daily_cap_usd": budget.daily_cap_usd,
             "cached_replays": cached_replays,
         },
     )
@@ -87,7 +93,12 @@ async def health(request: Request) -> dict[str, Any]:
         "project": settings.google_cloud_project,
         "location": settings.google_cloud_location,
         "budget_status": budget.status,
-        "active_models": list(GENERATIVE_TIERS),
+        "active_models": {
+            "tier1": TIER1_MODEL_ID,
+            "tier2": TIER2_MODEL_ID,
+            "tier3": TIER3_MODEL_ID,
+            "embedding": EMBEDDING_MODEL_ID,
+        },
         "fastembed_ready": request.app.state.fastembed_ready,
         "rag_docs": request.app.state.rag_docs,
     }

@@ -110,7 +110,13 @@ class VertexClient:
             project=self._project,
             location=self._location,
             http_options=types.HttpOptions(
-                retry_options=types.HttpRetryOptions(attempts=5, exp_base=2)
+                timeout=60_000,
+                retry_options=types.HttpRetryOptions(
+                    attempts=4,
+                    initial_delay=1.0,
+                    max_delay=10.0,
+                    exp_base=2.0,
+                ),
             ),
         )
         self._async_client = self._client.aio
@@ -120,6 +126,7 @@ class VertexClient:
                 project=self._project,
                 location="global",
                 http_options=types.HttpOptions(
+                    timeout=60_000,
                     retry_options=types.HttpRetryOptions(attempts=1)
                 ),
             )
@@ -131,7 +138,13 @@ class VertexClient:
             project=self._project,
             location=_EMBEDDING_LOCATION,
             http_options=types.HttpOptions(
-                retry_options=types.HttpRetryOptions(attempts=5, exp_base=2)
+                timeout=60_000,
+                retry_options=types.HttpRetryOptions(
+                    attempts=4,
+                    initial_delay=1.0,
+                    max_delay=10.0,
+                    exp_base=2.0,
+                ),
             ),
         )
         self._embedding_async_client = self._embedding_client.aio
