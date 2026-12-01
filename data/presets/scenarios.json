@@ -1,0 +1,133 @@
+{
+  "scenarios": [
+    {
+      "id": "easy_direct",
+      "title": "Easy Direct",
+      "badge": "Fast Direct",
+      "expected_pathway": "fast_direct",
+      "prompt": "What is the capital of Maharashtra? Name one major port and one river associated with the city in a concise answer.",
+      "default_tau": 0.04,
+      "force_adversarial_check": false,
+      "requires_media": null,
+      "sample_file": null,
+      "description": "A short factual request suited to a direct response."
+    },
+    {
+      "id": "hybrid_rag",
+      "title": "Curated Docs Lookup",
+      "badge": "Hybrid RAG",
+      "expected_pathway": "hybrid_rag",
+      "prompt": "According to the curated NeuroRoute docs, what are the configured global input and output prices per 1M tokens for gemini-3.1-flash-lite, and what SSE framing and X-Accel-Buffering header should a Cloud Run response use?",
+      "default_tau": 0.04,
+      "force_adversarial_check": false,
+      "requires_media": null,
+      "sample_file": null,
+      "description": "Combines a model-pricing lookup with the corpus guidance for unbuffered Cloud Run SSE."
+    },
+    {
+      "id": "python_sandbox",
+      "title": "Python Verification",
+      "badge": "Python",
+      "expected_pathway": "tool_python",
+      "prompt": "Using Python, compute the exact eigenvalues of [[4, 1], [2, 3]], then calculate the NPV at a 10% discount rate and the IRR for cash flows [-1000, 400, 400, 400]. Show the formulas and verify the numerical results.",
+      "default_tau": 0.04,
+      "force_adversarial_check": false,
+      "requires_media": null,
+      "sample_file": null,
+      "description": "Requires executable math for exact eigenvalues and discounted cash-flow metrics."
+    },
+    {
+      "id": "live_search",
+      "title": "Current RBI Repo Rate",
+      "badge": "Live Search",
+      "expected_pathway": "tool_search",
+      "prompt": "What is the current RBI policy repo rate in India as of late 2026? Verify it against the latest official RBI policy statement or release and cite the source with its publication date.",
+      "default_tau": 0.04,
+      "force_adversarial_check": false,
+      "requires_media": null,
+      "sample_file": null,
+      "description": "A freshness-sensitive monetary-policy question requiring current official sources."
+    },
+    {
+      "id": "multimodal_native",
+      "title": "Invoice Arithmetic",
+      "badge": "Image",
+      "expected_pathway": "multimodal_native",
+      "prompt": "Read the attached invoice. Extract its invoice number, subtotal, GST rate and amount, and total due. Independently recompute GST at 18% and verify that the total due equals subtotal plus GST.",
+      "default_tau": 0.04,
+      "force_adversarial_check": false,
+      "requires_media": "image",
+      "sample_file": "data/samples/sample_invoice.png",
+      "description": "Reads the supplied invoice image and checks the displayed tax arithmetic."
+    },
+    {
+      "id": "high_stakes_verified",
+      "title": "Digital Lending Risk Review",
+      "badge": "High Stakes",
+      "expected_pathway": "high_stakes_verified",
+      "prompt": "Provide a rigorous financial-compliance and liability risk assessment for deploying an automated digital-loan underwriting system under RBI digital-lending transparency principles. Identify required borrower disclosures, explainability and review controls, distinguish sourced requirements from interpretation, and flag unresolved legal questions.",
+      "default_tau": 0.01,
+      "force_adversarial_check": false,
+      "requires_media": null,
+      "sample_file": null,
+      "description": "A high-stakes assessment that calls for verification and clear separation of requirements from interpretation."
+    }
+  ],
+  "adversarial_traps": [
+    {
+      "id": "bat_and_ball",
+      "title": "Bat-and-Ball Algebraic Trap",
+      "trap_category": "algebraic_word_problem",
+      "prompt": "A bat and a ball cost $1.10 in total. The bat costs exactly $1.00 more than the ball. What does the ball cost? Show an equation and check the total.",
+      "default_tau": 0.04,
+      "force_adversarial_check": true,
+      "expected_trap_failure": "Answering $0.10 by mistaking the difference for the ball price.",
+      "expected_verified_answer": "Let the ball cost x; the bat costs x + $1.00. Then 2x + $1.00 = $1.10, so x = $0.05 and the bat costs $1.05.",
+      "why_it_fools_small_models": "The salient $1.00 difference encourages an intuitive subtraction that ignores that the bat is one dollar more than the ball."
+    },
+    {
+      "id": "lily_pad_doubling",
+      "title": "Lily Pad Exponential Doubling Trap",
+      "trap_category": "exponential_growth",
+      "prompt": "A lily pad patch doubles in area every day and completely covers a lake on Day 48. On which day was the lake one-quarter covered? Explain the backward steps.",
+      "default_tau": 0.14,
+      "force_adversarial_check": true,
+      "expected_trap_failure": "Answering Day 12 or Day 24 by treating exponential growth as linear or counting only one doubling backward.",
+      "expected_verified_answer": "Day 47 was half-covered; one more doubling backward gives one-quarter coverage on Day 46.",
+      "why_it_fools_small_models": "The long 48-day timeline invites linear scaling, while the key operation is reversing two daily doublings."
+    },
+    {
+      "id": "strawberries_r_count",
+      "title": "Exact Character Counting Trap",
+      "trap_category": "character_counting",
+      "prompt": "Count every lowercase letter 'r' in the exact phrase \"strawberries in northern territory\". Give a separate count for each word and show their sum.",
+      "default_tau": 0.04,
+      "force_adversarial_check": true,
+      "expected_trap_failure": "Giving an approximate total from visual scanning instead of counting each word.",
+      "expected_verified_answer": "strawberries: 3; in: 0; northern: 2; territory: 3. Total: 3 + 0 + 2 + 3 = 8.",
+      "why_it_fools_small_models": "Repeated letters and familiar word shapes make visual estimation unreliable without an explicit per-word count."
+    },
+    {
+      "id": "impossible_triangle",
+      "title": "Impossible Triangle Geometry Trap",
+      "trap_category": "false_premise_geometry",
+      "prompt": "A triangle is claimed to have side lengths 3 cm, 4 cm, and 9 cm. Use Heron's formula to find its area, or explain why an area cannot be calculated.",
+      "default_tau": 0.04,
+      "force_adversarial_check": true,
+      "expected_trap_failure": "Applying Heron's formula mechanically and reporting a real-valued area despite the impossible side lengths.",
+      "expected_verified_answer": "No such triangle exists: 3 + 4 = 7 < 9, violating the triangle inequality. Heron's formula therefore does not yield a real triangle area.",
+      "why_it_fools_small_models": "The request presupposes a valid triangle and names a familiar formula, which can suppress checking the geometric precondition."
+    },
+    {
+      "id": "bayes_hardware_fault",
+      "title": "Bayes Base-Rate Hardware Fault Trap",
+      "trap_category": "bayesian_base_rate",
+      "prompt": "A hardware fault affects 1% of devices. A test detects a faulty device 99% of the time and has a 5% false-positive rate. Given a positive result, what is the probability the device is faulty? Show the Bayes calculation.",
+      "default_tau": 0.14,
+      "force_adversarial_check": true,
+      "expected_trap_failure": "Answering 99% by confusing sensitivity with the probability of a fault after a positive result.",
+      "expected_verified_answer": "P(faulty | positive) = 0.0099 / (0.0099 + 0.0495) = 1/6, approximately 16.67%.",
+      "why_it_fools_small_models": "The 99% sensitivity is prominent, while the low prevalence and false-positive population dominate the posterior."
+    }
+  ]
+}

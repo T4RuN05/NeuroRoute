@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import router as api_router
+from app.api.replay_routes import router as replay_router
 from app.graph.nodes import GraphRuntime
 from app.graph.workflow import build_neuroroute_graph
 from app.router import complexity_estimator
@@ -63,7 +64,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     application.include_router(api_router, prefix="/api")
-    # CP-14 replay routes can be mounted here.
+    application.include_router(replay_router)
     # CP-24 frontend static assets can be mounted here.
     return application
 
