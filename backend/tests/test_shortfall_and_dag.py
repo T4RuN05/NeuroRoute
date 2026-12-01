@@ -71,7 +71,7 @@ _CANONICAL_WORKLOADS: dict[str, tuple[CapabilityVector, tuple[float, ...]]] = {
             needs_rag=0.10,
             needs_verification=0.10,
         ),
-        (0.07, 0.018, 0.0),
+        (0.07, 0.018, 0.002),
     ),
     "native_multimodal": (
         CapabilityVector(
@@ -93,7 +93,7 @@ _CANONICAL_WORKLOADS: dict[str, tuple[CapabilityVector, tuple[float, ...]]] = {
             needs_rag=0.0,
             needs_verification=0.90,
         ),
-        (0.1645, 0.0665, 0.0035),
+        (0.1645, 0.0665, 0.0105),
     ),
 }
 _EXPECTED_TIER_LADDERS = {

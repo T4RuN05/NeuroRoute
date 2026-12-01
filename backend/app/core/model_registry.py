@@ -5,7 +5,8 @@ from typing import Mapping
 
 TIER1_MODEL_ID = "gemini-3.1-flash-lite"
 TIER2_MODEL_ID = "gemini-3.8-flash"
-TIER3_MODEL_ID = "gemini-4-argon"
+TIER3_MODEL_ID = "gemini-3.1-pro-preview"
+GEMINI_4_ARGON_MODEL_ID = "gemini-4-argon"
 EMBEDDING_MODEL_ID = "gemini-embedding-001"
 
 
@@ -15,6 +16,7 @@ class ModelSpec:
     input_price_per_1m: float
     output_price_per_1m: float
     audio_input_price_per_1m: float = 0.0
+    non_global_multiplier: float = 1.0
     capabilities: Mapping[str, float] = field(default_factory=dict)
     valid_thinking_levels: tuple[str, ...] = ()
     default_thinking_level: str | None = None
@@ -58,9 +60,26 @@ MODEL_REGISTRY: Mapping[str, ModelSpec] = MappingProxyType(
         ),
         TIER3_MODEL_ID: ModelSpec(
             model_id=TIER3_MODEL_ID,
+            input_price_per_1m=2.00,
+            audio_input_price_per_1m=2.00,
+            output_price_per_1m=12.00,
+            capabilities=MappingProxyType(
+                {
+                    "reasoning": 0.96,
+                    "coding": 0.95,
+                    "tool_use": 0.94,
+                    "multimodal": 0.95,
+                }
+            ),
+            valid_thinking_levels=("LOW", "MEDIUM", "HIGH"),
+            default_thinking_level="MEDIUM",
+        ),
+        GEMINI_4_ARGON_MODEL_ID: ModelSpec(
+            model_id=GEMINI_4_ARGON_MODEL_ID,
             input_price_per_1m=4.00,
             audio_input_price_per_1m=4.00,
             output_price_per_1m=20.00,
+            non_global_multiplier=1.10,
             capabilities=MappingProxyType(
                 {
                     "reasoning": 0.98,
@@ -105,6 +124,7 @@ def clamp_thinking_level(model_id: str, level: str | None) -> str:
     if requested == "MINIMAL" and model_id in {
         TIER2_MODEL_ID,
         TIER3_MODEL_ID,
+        GEMINI_4_ARGON_MODEL_ID,
     }:
         requested = "LOW"
 
@@ -145,10 +165,8 @@ def compute_cost_usd(
         (candidates_tokens + thoughts_tokens) * spec.output_price_per_1m
     ) / 1_000_000
     regional_multiplier = (
-        1.10
-        if model_id.startswith("gemini-4-")
-        and location is not None
-        and location != "global"
+        spec.non_global_multiplier
+        if location is not None and location != "global"
         else 1.0
     )
     return (input_cost + output_cost) * regional_multiplier

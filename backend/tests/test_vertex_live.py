@@ -6,6 +6,7 @@ import pytest_asyncio
 
 from app.core.model_registry import (
     EMBEDDING_MODEL_ID,
+    GEMINI_4_ARGON_MODEL_ID,
     MODEL_REGISTRY,
     TIER1_MODEL_ID,
     TIER2_MODEL_ID,
@@ -65,6 +66,7 @@ def test_model_registry_contains_only_active_models() -> None:
         TIER1_MODEL_ID,
         TIER2_MODEL_ID,
         TIER3_MODEL_ID,
+        GEMINI_4_ARGON_MODEL_ID,
         EMBEDDING_MODEL_ID,
     }
     assert all(not spec.supports_logprobs for spec in MODEL_REGISTRY.values())
@@ -109,19 +111,33 @@ def test_audio_tokens_cannot_exceed_prompt_tokens() -> None:
 
 def test_gemini_4_regional_pricing_uses_ten_percent_multiplier() -> None:
     global_cost = compute_cost_usd(
-        TIER3_MODEL_ID,
+        GEMINI_4_ARGON_MODEL_ID,
         prompt_tokens=100,
         candidates_tokens=20,
         thoughts_tokens=10,
     )
     regional_cost = compute_cost_usd(
-        TIER3_MODEL_ID,
+        GEMINI_4_ARGON_MODEL_ID,
         prompt_tokens=100,
         candidates_tokens=20,
         thoughts_tokens=10,
         location="us",
     )
     assert regional_cost == pytest.approx(global_cost * 1.10)
+
+
+def test_tier3_preview_has_global_pricing_and_capabilities() -> None:
+    spec = get_model_spec(TIER3_MODEL_ID)
+    assert spec.input_price_per_1m == 2.00
+    assert spec.audio_input_price_per_1m == 2.00
+    assert spec.output_price_per_1m == 12.00
+    assert spec.non_global_multiplier == 1.0
+    assert dict(spec.capabilities) == {
+        "reasoning": 0.96,
+        "coding": 0.95,
+        "tool_use": 0.94,
+        "multimodal": 0.95,
+    }
 
 
 def test_canonical_schema_defaults_and_bounds() -> None:
@@ -209,15 +225,15 @@ async def test_live_flash_stream_yields_multiple_chunks_and_usage(
 async def test_live_tier3_generation(vertex_client: VertexClient) -> None:
     result = await vertex_client.generate_text(
         TIER3_MODEL_ID,
-        "Reply exactly OK.",
+        "Explain what an eigenvalue is in one sentence.",
         thinking_level="LOW",
-        max_output_tokens=8,
+        max_output_tokens=512,
     )
     assert result.text.strip()
     assert result.usage.prompt_tokens > 0
     assert result.usage.thoughts_tokens >= 0
     assert result.usage.cost_usd > 0
-    assert result.location_used in {"global", "us", "eu"}
+    assert result.location_used == "global"
     _record_live_result(result.latency_ms, result.usage, result.location_used)
 
 

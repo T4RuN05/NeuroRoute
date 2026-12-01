@@ -41,6 +41,15 @@ class StreamTextEvent:
 
 _EMBEDDING_LOCATION = "us-central1"
 _GEMINI_4_FAILOVER_LOCATIONS = ("us", "eu")
+_PREFERRED_LOCATION_TTL_SECONDS = 300.0
+_STREAM_TEXT_CHUNK_CHARS = 32
+
+
+def _text_chunks(text: str) -> list[str]:
+    return [
+        text[offset : offset + _STREAM_TEXT_CHUNK_CHARS]
+        for offset in range(0, len(text), _STREAM_TEXT_CHUNK_CHARS)
+    ]
 
 
 def _token_usage(
@@ -93,6 +102,9 @@ class VertexClient:
         self._project = resolved_settings.google_cloud_project
         self._location = resolved_settings.google_cloud_location
         self._regional_clients: dict[str, genai.Client] = {}
+        self._preferred_locations: dict[str, tuple[str, float]] = {}
+        self._preferred_location_cache_hits: dict[str, bool] = {}
+        self._global_429_latency_ms: dict[str, float] = {}
         self._client = genai.Client(
             enterprise=True,
             project=self._project,
@@ -102,6 +114,18 @@ class VertexClient:
             ),
         )
         self._async_client = self._client.aio
+        self._fast_failover_client = (
+            genai.Client(
+                enterprise=True,
+                project=self._project,
+                location="global",
+                http_options=types.HttpOptions(
+                    retry_options=types.HttpRetryOptions(attempts=1)
+                ),
+            )
+            if self._location == "global"
+            else None
+        )
         self._embedding_client = genai.Client(
             enterprise=True,
             project=self._project,
@@ -149,8 +173,15 @@ class VertexClient:
         if not spec.valid_thinking_levels:
             raise ValueError(f"Model {model_id} cannot generate text")
 
-    def _async_client_for_location(self, location: str) -> Any:
+    def _async_client_for_location(
+        self,
+        location: str,
+        *,
+        fast_failover: bool = False,
+    ) -> Any:
         if location == self._location:
+            if fast_failover and self._fast_failover_client is not None:
+                return self._fast_failover_client.aio
             return self._async_client
         client = self._regional_clients.get(location)
         if client is None:
@@ -164,6 +195,34 @@ class VertexClient:
             )
             self._regional_clients[location] = client
         return client.aio
+
+    def _cached_preferred_location(self, model_id: str) -> str | None:
+        cached = self._preferred_locations.get(model_id)
+        if cached is None:
+            return None
+        location, expires_at = cached
+        if (
+            expires_at <= time.monotonic()
+            or location not in _GEMINI_4_FAILOVER_LOCATIONS
+        ):
+            self._preferred_locations.pop(model_id, None)
+            return None
+        return location
+
+    def _cache_preferred_location(self, model_id: str, location: str) -> None:
+        self._preferred_locations[model_id] = (
+            location,
+            time.monotonic() + _PREFERRED_LOCATION_TTL_SECONDS,
+        )
+
+    def get_failover_diagnostics(self, model_id: str) -> dict[str, Any]:
+        return {
+            "preferred_location_cache_hit": self._preferred_location_cache_hits.get(
+                model_id,
+                False,
+            ),
+            "global_429_latency_ms": self._global_429_latency_ms.get(model_id),
+        }
 
     @staticmethod
     def _is_resource_exhausted(exc: errors.APIError) -> bool:
@@ -181,22 +240,62 @@ class VertexClient:
         model_id: str,
         request: Callable[[Any], Awaitable[Any]],
     ) -> tuple[Any, str]:
-        last_error: errors.APIError
-        try:
+        if self._location != "global" or not model_id.startswith("gemini-4-"):
             return await request(self._async_client), self._location
-        except errors.APIError as exc:
-            if not self._can_failover(model_id, exc):
-                raise
-            last_error = exc
 
-        for location in _GEMINI_4_FAILOVER_LOCATIONS:
+        last_error: errors.APIError | None = None
+        preferred_location = self._cached_preferred_location(model_id)
+        self._preferred_location_cache_hits[model_id] = False
+        self._global_429_latency_ms.pop(model_id, None)
+        if preferred_location is not None:
+            try:
+                response = await request(
+                    self._async_client_for_location(preferred_location)
+                )
+                self._preferred_location_cache_hits[model_id] = True
+                self._cache_preferred_location(model_id, preferred_location)
+                return response, preferred_location
+            except errors.APIError as exc:
+                if not self._is_resource_exhausted(exc):
+                    raise
+                self._preferred_locations.pop(model_id, None)
+                last_error = exc
+            locations = tuple(
+                location
+                for location in _GEMINI_4_FAILOVER_LOCATIONS
+                if location != preferred_location
+            )
+        else:
+            global_started = time.perf_counter()
+            try:
+                response = await request(
+                    self._async_client_for_location(
+                        "global",
+                        fast_failover=True,
+                    )
+                )
+                return response, "global"
+            except errors.APIError as exc:
+                if self._is_resource_exhausted(exc):
+                    self._global_429_latency_ms[model_id] = (
+                        time.perf_counter() - global_started
+                    ) * 1000.0
+                if not self._can_failover(model_id, exc):
+                    raise
+                last_error = exc
+            locations = _GEMINI_4_FAILOVER_LOCATIONS
+
+        for location in locations:
             try:
                 response = await request(self._async_client_for_location(location))
+                self._cache_preferred_location(model_id, location)
                 return response, location
             except errors.APIError as regional_error:
                 if not self._is_resource_exhausted(regional_error):
                     raise
                 last_error = regional_error
+        if last_error is None:
+            raise RuntimeError("Gemini 4 regional failover ended without an error")
         raise last_error
 
     async def generate_text(
@@ -307,6 +406,88 @@ class VertexClient:
         )
         started = time.perf_counter()
 
+        if self._location == "global" and model_id.startswith("gemini-4-"):
+            preferred_location = self._cached_preferred_location(model_id)
+            self._preferred_location_cache_hits[model_id] = False
+            self._global_429_latency_ms.pop(model_id, None)
+            locations = (
+                (
+                    preferred_location,
+                    *(
+                        location
+                        for location in _GEMINI_4_FAILOVER_LOCATIONS
+                        if location != preferred_location
+                    ),
+                )
+                if preferred_location is not None
+                else ("global", *_GEMINI_4_FAILOVER_LOCATIONS)
+            )
+            last_error: errors.APIError | None = None
+            for location in locations:
+                for attempt in range(3):
+                    emitted_text = False
+                    final_usage: TokenUsage | None = None
+                    global_started = (
+                        time.perf_counter() if location == "global" else None
+                    )
+                    try:
+                        stream = await self._async_client_for_location(
+                            location,
+                            fast_failover=(location == "global"),
+                        ).models.generate_content_stream(
+                            model=model_id,
+                            contents=contents,
+                            config=config,
+                        )
+                        async for chunk in stream:
+                            if chunk.usage_metadata is not None:
+                                final_usage = _token_usage(
+                                    model_id,
+                                    chunk.usage_metadata,
+                                    location,
+                                )
+                            text = chunk.text or ""
+                            if text:
+                                emitted_text = True
+                                for text_part in _text_chunks(text):
+                                    yield StreamTextEvent(
+                                        text=text_part,
+                                        location_used=location,
+                                    )
+                        if final_usage is None:
+                            raise RuntimeError(
+                                "Vertex stream ended without usage_metadata"
+                            )
+                        if location != "global":
+                            self._cache_preferred_location(model_id, location)
+                            if location == preferred_location:
+                                self._preferred_location_cache_hits[model_id] = True
+                        yield StreamTextEvent(
+                            text="",
+                            usage=final_usage,
+                            latency_ms=int((time.perf_counter() - started) * 1000),
+                            is_final=True,
+                            location_used=location,
+                        )
+                        return
+                    except errors.APIError as exc:
+                        if emitted_text:
+                            raise
+                        if self._is_resource_exhausted(exc):
+                            if global_started is not None:
+                                self._global_429_latency_ms[model_id] = (
+                                    time.perf_counter() - global_started
+                                ) * 1000.0
+                            self._preferred_locations.pop(model_id, None)
+                            last_error = exc
+                            break
+                        if exc.code != 503 or attempt == 2:
+                            raise
+                        await asyncio.sleep(0.5 * (2**attempt))
+            if last_error is not None:
+                raise last_error
+            raise RuntimeError("Gemini 4 stream failover ended without an error")
+
         for attempt in range(3):
             emitted_text = False
             final_usage: TokenUsage | None = None
@@ -328,10 +509,11 @@ class VertexClient:
                     text = chunk.text or ""
                     if text:
                         emitted_text = True
-                        yield StreamTextEvent(
-                            text=text,
-                            location_used=location_used,
-                        )
+                        for text_part in _text_chunks(text):
+                            yield StreamTextEvent(
+                                text=text_part,
+                                location_used=location_used,
+                            )
 
                 if final_usage is None:
                     raise RuntimeError(
@@ -449,8 +631,11 @@ class VertexClient:
         )
 
     async def aclose(self) -> None:
-        await asyncio.gather(
+        clients = [
             self._async_client.aclose(),
             self._embedding_async_client.aclose(),
             *(client.aio.aclose() for client in self._regional_clients.values()),
-        )
+        ]
+        if self._fast_failover_client is not None:
+            clients.append(self._fast_failover_client.aio.aclose())
+        await asyncio.gather(*clients)
