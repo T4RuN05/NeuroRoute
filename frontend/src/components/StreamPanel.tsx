@@ -7,6 +7,7 @@ import type {
   ReplayRecord,
   VerifierResult,
 } from '../types/neuroroute';
+import ConfidenceRadar from './ConfidenceRadar';
 import type { NodeRuntimeState } from './dag/dagLayout';
 
 export type StreamPanelStatus =
@@ -83,8 +84,13 @@ interface StreamPanelProps {
   error: string | null;
   errorStatus: number | null;
   record: ReplayRecord | null;
-  confidence: ConfidenceBreakdown | null;
+  confidenceBreakdown: ConfidenceBreakdown | null;
   verifierResult: VerifierResult | null;
+  verifierModel: string | null;
+  primaryModel: string | null;
+  confidenceThreshold: number | null;
+  terminationReason: string | null;
+  cachedReplaysCount: number | null;
   runtimeByNodeId: Record<string, NodeRuntimeState>;
   onStop: () => void;
 }
@@ -187,8 +193,13 @@ export default function StreamPanel({
   error,
   errorStatus,
   record,
-  confidence,
+  confidenceBreakdown,
   verifierResult,
+  verifierModel,
+  primaryModel,
+  confidenceThreshold,
+  terminationReason,
+  cachedReplaysCount,
   runtimeByNodeId,
   onStop,
 }: StreamPanelProps) {
@@ -282,6 +293,11 @@ export default function StreamPanel({
                 {errorStatus === 429 ? 'Budget / request blocked' : error ? 'Execution error' : 'Guardrail'}
               </p>
               {error && <p className="mt-1 break-words text-[10px] leading-4 text-[#ffb0b0]">{error}</p>}
+              {errorStatus === 429 && cachedReplaysCount !== null && (
+                <p className="technical mt-1 text-[9px] leading-4 text-[var(--ink-secondary)]">
+                  {cachedReplaysCount} cached replays available in Replay &amp; Audit Log
+                </p>
+              )}
               {budgetGuardrail && (
                 <p className="mt-1 break-words text-[10px] leading-4 text-[#ffb0b0]">
                   {budgetGuardrail}
@@ -382,9 +398,9 @@ export default function StreamPanel({
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[9px] text-[var(--ink-muted)]">
             <span className="technical">Run {record.run_id}</span>
             <span className="technical">End · {record.termination_reason}</span>
-            {confidence && (
+            {confidenceBreakdown && (
               <span className="technical tabular-nums">
-                Confidence {confidence.composite_score.toFixed(3)}
+                Confidence {confidenceBreakdown.composite_score.toFixed(3)}
               </span>
             )}
             {verifierResult && (
@@ -394,6 +410,20 @@ export default function StreamPanel({
             )}
           </div>
         </>
+      )}
+
+      {confidenceBreakdown && (
+        <div className="mt-3">
+          <ConfidenceRadar
+            breakdown={confidenceBreakdown}
+            verifierResult={verifierResult}
+            verifierModel={verifierModel}
+            primaryModel={primaryModel}
+            threshold={confidenceThreshold}
+            terminationReason={terminationReason ?? record?.termination_reason}
+            compact
+          />
+        </div>
       )}
 
       {displayedAnswer && (

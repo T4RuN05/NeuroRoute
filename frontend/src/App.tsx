@@ -11,7 +11,7 @@ import type { LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { ApiError, fetchHealth, fetchPresets, previewRoute } from './lib/api';
-import { streamPostSSE } from './lib/sse';
+import { SSEHttpError, streamPostSSE } from './lib/sse';
 import type {
   ConfidenceBreakdown,
   DAGPlan,
@@ -58,6 +58,7 @@ type RunView = 'single' | 'race';
 interface StreamFailure {
   message: string;
   status: number | null;
+  cachedReplaysCount?: number | null;
 }
 
 const EMPTY_LANE: ComparisonLaneState = {
@@ -233,6 +234,7 @@ interface LiveMissionControlProps {
   record: ReplayRecord | null;
   confidence: ConfidenceBreakdown | null;
   verifierResult: VerifierResult | null;
+  verifierModel: string | null;
   comparisonStartedAtMs: number | null;
   neurorouteLane: ComparisonLaneState;
   frontierLane: ComparisonLaneState;
@@ -281,6 +283,7 @@ function LiveMissionControl({
   record,
   confidence,
   verifierResult,
+  verifierModel,
   comparisonStartedAtMs,
   neurorouteLane,
   frontierLane,
@@ -359,8 +362,25 @@ function LiveMissionControl({
             error={runFailure?.message ?? null}
             errorStatus={runFailure?.status ?? null}
             record={record}
-            confidence={confidence}
+            confidenceBreakdown={confidence}
             verifierResult={verifierResult}
+            verifierModel={verifierModel}
+            primaryModel={
+              activePlan?.selected_model ??
+              preview?.dag_plan.selected_model ??
+              record?.selected_model ??
+              activeModel
+            }
+            confidenceThreshold={
+              numberOrNull(activePlan?.decisions.stop_confidence_threshold) ??
+              numberOrNull(preview?.dag_plan.decisions.stop_confidence_threshold) ??
+              0.78
+            }
+            terminationReason={
+              record?.termination_reason ??
+              (budgetGuardrail ? 'budget_guardrail' : null)
+            }
+            cachedReplaysCount={runFailure?.cachedReplaysCount ?? null}
             runtimeByNodeId={runtimeByNodeId}
             onStop={onStop}
           />
@@ -461,6 +481,7 @@ export default function App() {
   const [record, setRecord] = useState<ReplayRecord | null>(null);
   const [confidence, setConfidence] = useState<ConfidenceBreakdown | null>(null);
   const [verifierResult, setVerifierResult] = useState<VerifierResult | null>(null);
+  const [verifierModel, setVerifierModel] = useState<string | null>(null);
   const [comparisonStartedAtMs, setComparisonStartedAtMs] = useState<number | null>(null);
   const [neurorouteLane, setNeurorouteLane] =
     useState<ComparisonLaneState>(EMPTY_LANE);
@@ -621,6 +642,7 @@ export default function App() {
     setRecord(null);
     setConfidence(null);
     setVerifierResult(null);
+    setVerifierModel(null);
     setComparisonStartedAtMs(null);
     setNeurorouteLane(EMPTY_LANE);
     setFrontierLane(EMPTY_LANE);
@@ -743,6 +765,7 @@ export default function App() {
       case 'confidence_scored':
         setConfidence(event.data.breakdown);
         setVerifierResult(event.data.verifier_result);
+        setVerifierModel(event.data.verifier_model);
         return false;
       case 'escalation_triggered': {
         const toModel = event.data.to_model;
@@ -946,7 +969,16 @@ export default function App() {
             caught instanceof Error
               ? caught.message
               : 'Unable to start the inference stream.',
-          status: caught instanceof ApiError ? caught.status : null,
+          status:
+            caught instanceof SSEHttpError
+              ? caught.status
+              : caught instanceof ApiError
+                ? caught.status
+                : null,
+          cachedReplaysCount:
+            caught instanceof SSEHttpError
+              ? caught.cachedReplaysCount ?? null
+              : null,
         };
         setRunFailure(failure);
         setStreamStatus(failure.status === 429 ? 'blocked' : 'error');
@@ -1126,6 +1158,7 @@ export default function App() {
               record={record}
               confidence={confidence}
               verifierResult={verifierResult}
+              verifierModel={verifierModel}
               comparisonStartedAtMs={comparisonStartedAtMs}
               neurorouteLane={neurorouteLane}
               frontierLane={frontierLane}

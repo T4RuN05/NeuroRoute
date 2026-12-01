@@ -1,4 +1,4 @@
-import { ApiError, ensureApiResponse } from './api';
+import { ApiError } from './api';
 import type {
   InferRequest,
   NeuroRouteSSEEvent,
@@ -40,6 +40,94 @@ function isEventName(value: string): value is NeuroRouteSSEEventName {
   return knownEventNames.has(value);
 }
 
+function messageFromPayload(
+  payload: Record<string, unknown> | null,
+  body: string,
+  status: number,
+): string {
+  if (payload === null) {
+    return body.trim() || `Request failed with status ${status}`;
+  }
+
+  const detail = payload.detail;
+  if (typeof detail === 'string') {
+    return detail;
+  }
+  if (Array.isArray(detail)) {
+    const messages = detail.flatMap((item) =>
+      isRecord(item) && typeof item.msg === 'string' ? [item.msg] : [],
+    );
+    if (messages.length > 0) {
+      return messages.join('; ');
+    }
+  }
+  if (detail !== undefined && detail !== null) {
+    return JSON.stringify(detail);
+  }
+  return `Request failed with status ${status}`;
+}
+
+export class SSEHttpError extends Error {
+  readonly status: number;
+  readonly payload: Record<string, unknown> | null;
+  readonly budgetStatus?: string;
+  readonly cachedReplaysCount?: number;
+
+  constructor(
+    status: number,
+    payload: Record<string, unknown> | null,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SSEHttpError';
+    this.status = status;
+    this.payload = payload;
+
+    if (typeof payload?.budget_status === 'string') {
+      this.budgetStatus = payload.budget_status;
+    }
+    if (Array.isArray(payload?.cached_replays)) {
+      this.cachedReplaysCount = payload.cached_replays.length;
+    } else if (
+      typeof payload?.cached_replays === 'number' &&
+      Number.isFinite(payload.cached_replays)
+    ) {
+      this.cachedReplaysCount = payload.cached_replays;
+    }
+  }
+}
+
+async function ensureSSEResponse(response: Response): Promise<void> {
+  if (response.ok) {
+    return;
+  }
+
+  const body = await response.text();
+  let payload: Record<string, unknown> | null = null;
+  let validJson = false;
+  if (body.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      validJson = true;
+      if (isRecord(parsed)) {
+        payload = parsed;
+      }
+    } catch {
+      payload = null;
+    }
+  }
+
+  throw new SSEHttpError(
+    response.status,
+    payload,
+    messageFromPayload(
+      payload,
+      validJson && payload === null ? '' : body,
+      response.status,
+    ),
+  );
+}
+
 export async function streamPostSSE<
   TEvent extends NeuroRouteSSEEvent = NeuroRouteSSEEvent,
 >(
@@ -57,7 +145,7 @@ export async function streamPostSSE<
     signal,
   });
 
-  await ensureApiResponse(response);
+  await ensureSSEResponse(response);
 
   if (!response.body) {
     throw new ApiError('The streaming response has no readable body.', response.status);
