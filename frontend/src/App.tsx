@@ -24,6 +24,7 @@ import PromptComposer, { type AttachedMedia } from './components/PromptComposer'
 import ScenarioChips from './components/ScenarioChips';
 import SavingsTicker from './components/SavingsTicker';
 import TauDial from './components/TauDial';
+import ExecutionDAG from './components/ExecutionDAG';
 
 type PanelId = 'live' | 'adversarial' | 'pareto' | 'replay';
 type ConnectionState = 'checking' | 'connected' | 'offline';
@@ -360,45 +361,7 @@ function LiveMissionControl({
           </div>
         </article>
 
-        <article className="geist-glass rounded-[12px] p-4 sm:p-5">
-          <StageLabel number="02" checkpoint="CP-18" title="Interactive DAG" />
-          <div className="hairline-grid relative mt-4 flex min-h-32 flex-col justify-center overflow-hidden rounded-[8px] border border-dashed border-[var(--hairline-strong)] bg-black/20 px-4 py-5">
-            {preview?.dag_plan.nodes.length ? (
-              <div className="relative flex flex-wrap items-center justify-center gap-2">
-                {preview.dag_plan.nodes.map((node, index) => (
-                  <div key={node.id} className="flex items-center gap-2">
-                    <span className="max-w-[150px] truncate rounded-[6px] border border-white/10 bg-[#0a0a0a]/90 px-2.5 py-2 text-[9px] text-[var(--ink-secondary)]">
-                      <span className="technical block text-[7px] uppercase text-[var(--ink-muted)]">
-                        {node.kind}
-                      </span>
-                      {node.label}
-                    </span>
-                    {index < preview.dag_plan.nodes.length - 1 && (
-                      <ChevronRight
-                        aria-hidden="true"
-                        size={12}
-                        className="text-[var(--ink-muted)]"
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="flex items-center justify-center gap-2 text-[10px] text-[var(--ink-muted)]">
-                <Workflow aria-hidden="true" size={13} />
-                <span>Interactive node graph is reserved for CP-18.</span>
-              </div>
-            )}
-          </div>
-          <div className="mt-3 flex items-center justify-between gap-2">
-            <p className="text-[10px] text-[var(--ink-muted)]">
-              Static route topology is shown above; drag, inspect, and live node state arrive in CP-18.
-            </p>
-            <span className="technical shrink-0 text-[8px] text-[var(--ink-muted)]">
-              {preview?.dag_plan.nodes.length ?? 0} NODES
-            </span>
-          </div>
-        </article>
+        <ExecutionDAG plan={preview?.dag_plan ?? null} />
 
         <article className="geist-glass rounded-[12px] p-4 sm:p-5">
           <StageLabel number="03" checkpoint="CP-19" title="Streaming output" />
