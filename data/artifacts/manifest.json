@@ -1,0 +1,270 @@
+{
+  "embedding_model": "BAAI/bge-small-en-v1.5",
+  "embedding_dim": 384,
+  "layer1_feature_names": [
+    "HAS_IMAGE",
+    "HAS_AUDIO",
+    "HAS_PDF",
+    "HAS_CODE",
+    "HAS_MATH",
+    "HAS_URL",
+    "NEEDS_FRESHNESS",
+    "HIGH_RISK_DOMAIN",
+    "IS_SHORT",
+    "MULTI_STEP_COUNT",
+    "CHAR_LEN_NORM",
+    "CORPUS_KEYWORD_HIT"
+  ],
+  "head_names": [
+    "reasoning",
+    "coding",
+    "tool_use",
+    "multimodal",
+    "needs_rag",
+    "needs_verification"
+  ],
+  "seed": 42,
+  "dataset_sources": {
+    "routerbench": {
+      "repo_id": "withmartian/routerbench",
+      "file": "data/raw/routerbench_0shot.pkl",
+      "sha256": "ba4f77f19517610a707c374e99322d7750c30fc4ae7ff5527888595a1e65d36d",
+      "source_rows": 36497,
+      "sampled_rows": 8000,
+      "stratified_by": "eval_name",
+      "score_columns": [
+        "gpt-3.5-turbo-1106",
+        "gpt-4-1106-preview"
+      ]
+    },
+    "synthetic": {
+      "file": "data/synthetic_router_aug.jsonl",
+      "records": 300,
+      "pathway_counts": {
+        "easy_direct": 60,
+        "hybrid_rag": 60,
+        "python_sandbox": 50,
+        "live_freshness_search": 40,
+        "native_multimodal": 50,
+        "high_stakes_adversarial": 40
+      }
+    },
+    "llmrouterbench_optional": {
+      "repo_id": "NPULH/LLMRouterBench",
+      "files": [
+        ".gitattributes",
+        "LICENSE",
+        "bench-release.tar.gz",
+        "download.md"
+      ],
+      "archive_bytes": 1283503080,
+      "downloaded": false,
+      "reason": "The release is a 1.28 GB archive, not a compact summary under 150 MB."
+    }
+  },
+  "sample_counts": {
+    "routerbench_sampled": 8000,
+    "routerbench_train": 6400,
+    "routerbench_test": 1600,
+    "synthetic_total": 300,
+    "synthetic_train": 240,
+    "synthetic_test": 60,
+    "train": 6640,
+    "test": 1660,
+    "stratification": {
+      "routerbench": "multi-head label signature; signatures below 5 merged as rare",
+      "synthetic": "pathway"
+    },
+    "per_head_positive_rates": {
+      "train": {
+        "reasoning": 0.7198795180722891,
+        "coding": 0.047289156626506026,
+        "tool_use": 0.23825301204819277,
+        "multimodal": 0.006024096385542169,
+        "needs_rag": 0.008734939759036145,
+        "needs_verification": 0.2155120481927711
+      },
+      "test": {
+        "reasoning": 0.7198795180722891,
+        "coding": 0.046987951807228916,
+        "tool_use": 0.23795180722891565,
+        "multimodal": 0.006024096385542169,
+        "needs_rag": 0.008433734939759036,
+        "needs_verification": 0.21506024096385543
+      }
+    }
+  },
+  "metrics": {
+    "per_head": {
+      "reasoning": {
+        "auroc": 0.9422666126782742,
+        "f1": 0.9154493138556884
+      },
+      "coding": {
+        "auroc": 1.0,
+        "f1": 1.0
+      },
+      "tool_use": {
+        "auroc": 0.9962035322959923,
+        "f1": 0.9642857142857143
+      },
+      "multimodal": {
+        "auroc": 1.0,
+        "f1": 1.0
+      },
+      "needs_rag": {
+        "auroc": 0.9577764277035237,
+        "f1": 0.9230769230769231
+      },
+      "needs_verification": {
+        "auroc": 0.6427227836645018,
+        "f1": 0.39013933547695606
+      }
+    },
+    "macro_auroc": 0.923161559390382,
+    "numpy_vs_sklearn_max_abs_diff": 1.6689300537109375e-06
+  },
+  "offline_pareto": {
+    "reference_models": {
+      "cheapest_single": "mistralai/mistral-7b-chat",
+      "middle_cost": "meta/llama-2-70b-chat",
+      "strongest_single": "gpt-4-1106-preview"
+    },
+    "metric_definitions": {
+      "cost_save_pct": "relative to Strongest Single average cost",
+      "perf_gain_pct": "relative to Cheapest Single average accuracy",
+      "gap_to_oracle": "Oracle average accuracy minus strategy average accuracy"
+    },
+    "presets": {
+      "Eco": {
+        "routing_thresholds": {
+          "strong": 0.82,
+          "middle": 0.6
+        },
+        "strategies": {
+          "Random": {
+            "avg_acc": 0.52575,
+            "avg_cost": 0.000857970735,
+            "cost_save_pct": 74.25564862862768,
+            "perf_gain_pct": 69.95656126881507,
+            "gap_to_oracle": 0.38356250000000003
+          },
+          "Cheapest Single": {
+            "avg_acc": 0.30934375,
+            "avg_cost": 4.59675e-05,
+            "cost_save_pct": 98.62069482863707,
+            "perf_gain_pct": 0.0,
+            "gap_to_oracle": 0.5999687500000002
+          },
+          "Strongest Single": {
+            "avg_acc": 0.7691562500000001,
+            "avg_cost": 0.00333265625,
+            "cost_save_pct": 0.0,
+            "perf_gain_pct": 148.64127689665628,
+            "gap_to_oracle": 0.14015624999999998
+          },
+          "Oracle": {
+            "avg_acc": 0.9093125000000001,
+            "avg_cost": 0.00027363708750000005,
+            "cost_save_pct": 91.78921956022317,
+            "perf_gain_pct": 193.94888372562892,
+            "gap_to_oracle": 0.0
+          },
+          "Capability Router": {
+            "avg_acc": 0.61603125,
+            "avg_cost": 0.0025832525625000004,
+            "cost_save_pct": 22.486678231515768,
+            "perf_gain_pct": 99.1413274068088,
+            "gap_to_oracle": 0.29328125000000005
+          }
+        }
+      },
+      "Bal": {
+        "routing_thresholds": {
+          "strong": 0.65,
+          "middle": 0.45
+        },
+        "strategies": {
+          "Random": {
+            "avg_acc": 0.52575,
+            "avg_cost": 0.000857970735,
+            "cost_save_pct": 74.25564862862768,
+            "perf_gain_pct": 69.95656126881507,
+            "gap_to_oracle": 0.38356250000000003
+          },
+          "Cheapest Single": {
+            "avg_acc": 0.30934375,
+            "avg_cost": 4.59675e-05,
+            "cost_save_pct": 98.62069482863707,
+            "perf_gain_pct": 0.0,
+            "gap_to_oracle": 0.5999687500000002
+          },
+          "Strongest Single": {
+            "avg_acc": 0.7691562500000001,
+            "avg_cost": 0.00333265625,
+            "cost_save_pct": 0.0,
+            "perf_gain_pct": 148.64127689665628,
+            "gap_to_oracle": 0.14015624999999998
+          },
+          "Oracle": {
+            "avg_acc": 0.9093125000000001,
+            "avg_cost": 0.00027363708750000005,
+            "cost_save_pct": 91.78921956022317,
+            "perf_gain_pct": 193.94888372562892,
+            "gap_to_oracle": 0.0
+          },
+          "Capability Router": {
+            "avg_acc": 0.664625,
+            "avg_cost": 0.0027935746875,
+            "cost_save_pct": 16.175732570678417,
+            "perf_gain_pct": 114.84998484695426,
+            "gap_to_oracle": 0.24468750000000006
+          }
+        }
+      },
+      "Perf": {
+        "routing_thresholds": {
+          "strong": 0.48,
+          "middle": 0.28
+        },
+        "strategies": {
+          "Random": {
+            "avg_acc": 0.52575,
+            "avg_cost": 0.000857970735,
+            "cost_save_pct": 74.25564862862768,
+            "perf_gain_pct": 69.95656126881507,
+            "gap_to_oracle": 0.38356250000000003
+          },
+          "Cheapest Single": {
+            "avg_acc": 0.30934375,
+            "avg_cost": 4.59675e-05,
+            "cost_save_pct": 98.62069482863707,
+            "perf_gain_pct": 0.0,
+            "gap_to_oracle": 0.5999687500000002
+          },
+          "Strongest Single": {
+            "avg_acc": 0.7691562500000001,
+            "avg_cost": 0.00333265625,
+            "cost_save_pct": 0.0,
+            "perf_gain_pct": 148.64127689665628,
+            "gap_to_oracle": 0.14015624999999998
+          },
+          "Oracle": {
+            "avg_acc": 0.9093125000000001,
+            "avg_cost": 0.00027363708750000005,
+            "cost_save_pct": 91.78921956022317,
+            "perf_gain_pct": 193.94888372562892,
+            "gap_to_oracle": 0.0
+          },
+          "Capability Router": {
+            "avg_acc": 0.7196250000000001,
+            "avg_cost": 0.0029812922500000007,
+            "cost_save_pct": 10.54306155937923,
+            "perf_gain_pct": 132.62955854126685,
+            "gap_to_oracle": 0.1896875
+          }
+        }
+      }
+    }
+  }
+}
